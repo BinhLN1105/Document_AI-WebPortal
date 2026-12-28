@@ -1,0 +1,13 @@
+# Đọc biến từ .env. Đổi biến VITE_* thì phải build lại: docker compose up -d --build
+services:
+  portal:
+    build:
+      context: .
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:3000}
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:?Thiếu VITE_SUPABASE_URL trong .env}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:?Thiếu VITE_SUPABASE_ANON_KEY trong .env}
+    ports:
+      # Backend phải cho phép origin này trong PORTAL_CORS_ORIGINS
+      - "${PORTAL_PORT:-5173}:80"
+    restart: unless-stopped
