@@ -85,6 +85,15 @@ export interface PortalJobItem {
   updated_at: string;
 }
 
+export interface PortalJobsPagination {
+  page: number;
+  limit: number;
+  total: number;
+  total_pages: number;
+  has_prev: boolean;
+  has_next: boolean;
+}
+
 export interface PortalUsageOverview {
   total_jobs: number;
   done_jobs: number;

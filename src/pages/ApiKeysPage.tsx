@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { API_BASE_URL, portalApi } from "../lib/api";
 import { useLanguage } from "../lib/i18n";
 import { getRoleTheme } from "../lib/roleTheme";
@@ -88,6 +89,11 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
     keyName: string;
     rawKey: string;
   } | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    type: "rotate" | "revoke";
+    item: ApiKeyItem;
+  } | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
 
@@ -180,54 +186,46 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
     }
   }
 
-  async function handleRotate(item: ApiKeyItem) {
-    const confirmed = window.confirm(
-      pick(
-        `Rotate API key "${item.name}"? The previous secret will be invalidated immediately and replaced with a new one.`,
-        `Xoay (Rotate) API Key "${item.name}"? Key cũ sẽ bị vô hiệu hóa ngay lập tức và hệ thống sẽ cấp một mã bí mật mới.`
-      )
-    );
-    if (!confirmed) return;
-
-    setBusyId(item.id);
-    try {
-      const res = await portalApi.rotateKey(token, item.id);
-      setRevealedSecret({
-        title: pick("API key rotated successfully", "API Key đã được xoay thành công"),
-        keyName: res.key.name,
-        rawKey: res.raw_key,
-      });
-      await loadKeys();
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : pick("Rotate failed.", "Xoay key thất bại."),
-        "error"
-      );
-    } finally {
-      setBusyId(null);
-    }
+  function requestRotate(item: ApiKeyItem) {
+    setPendingAction({ type: "rotate", item });
   }
 
-  async function handleRevoke(item: ApiKeyItem) {
-    const confirmed = window.confirm(
-      pick(
-        `Permanently revoke API key "${item.name}"? Any client using this key will immediately receive 401 Unauthorized.`,
-        `Thu hồi vĩnh viễn API Key "${item.name}"? Mọi dịch vụ đang dùng key này sẽ lập tức nhận lỗi 401 Unauthorized.`
-      )
-    );
-    if (!confirmed) return;
+  function requestRevoke(item: ApiKeyItem) {
+    setPendingAction({ type: "revoke", item });
+  }
 
+  async function handleConfirmPendingAction() {
+    if (!pendingAction) return;
+    const { type, item } = pendingAction;
+    setConfirming(true);
     setBusyId(item.id);
     try {
-      await portalApi.revokeKey(token, item.id);
-      onNotify(pick(`Revoked key "${item.name}".`, `Đã thu hồi vĩnh viễn key "${item.name}".`));
-      await loadKeys();
+      if (type === "rotate") {
+        const res = await portalApi.rotateKey(token, item.id);
+        setPendingAction(null);
+        setRevealedSecret({
+          title: pick("API key rotated successfully", "API Key đã được xoay thành công"),
+          keyName: res.key.name,
+          rawKey: res.raw_key,
+        });
+        await loadKeys();
+      } else {
+        await portalApi.revokeKey(token, item.id);
+        setPendingAction(null);
+        onNotify(pick(`Revoked key "${item.name}".`, `Đã thu hồi vĩnh viễn key "${item.name}".`));
+        await loadKeys();
+      }
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : pick("Revoke failed.", "Thu hồi key thất bại."),
+        err instanceof Error
+          ? err.message
+          : type === "rotate"
+            ? pick("Rotate failed.", "Xoay key thất bại.")
+            : pick("Revoke failed.", "Thu hồi key thất bại."),
         "error"
       );
     } finally {
+      setConfirming(false);
       setBusyId(null);
     }
   }
@@ -469,7 +467,7 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleRotate(item)}
+                                onClick={() => requestRotate(item)}
                                 title={pick("Rotate secret", "Xoay mã bí mật mới")}
                                 className="cursor-pointer rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-blue-500/15 dark:hover:text-blue-300"
                               >
@@ -478,7 +476,7 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
                               <button
                                 type="button"
                                 disabled={isBusy}
-                                onClick={() => void handleRevoke(item)}
+                                onClick={() => requestRevoke(item)}
                                 title={pick("Revoke permanently", "Thu hồi vĩnh viễn")}
                                 className="cursor-pointer rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
                               >
@@ -652,6 +650,62 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
           </div>
         </div>
       )}
+
+      {/* Confirm Rotate / Revoke Dialog */}
+      <ConfirmDialog
+        open={Boolean(pendingAction)}
+        tone={pendingAction?.type === "rotate" ? "warning" : "danger"}
+        title={
+          pendingAction?.type === "rotate"
+            ? pick("Rotate API key secret?", "Xoay (Rotate) mã bí mật API Key?")
+            : pick("Permanently revoke API key?", "Thu hồi vĩnh viễn API Key?")
+        }
+        description={
+          pendingAction?.type === "rotate"
+            ? pick(
+                "The previous secret will be invalidated immediately and replaced with a new one. Keep the same name, scopes, and quotas.",
+                "Mã bí mật cũ sẽ bị vô hiệu hóa ngay lập tức và thay bằng mã mới. Tên key, scopes và hạn mức vẫn được giữ nguyên."
+              )
+            : pick(
+                "This action cannot be undone. Any service or client currently using this key will immediately receive 401 Unauthorized.",
+                "Hành động này không thể hoàn tác. Mọi dịch vụ hoặc client đang dùng key này sẽ lập tức nhận lỗi 401 Unauthorized."
+              )
+        }
+        details={
+          pendingAction && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                  {pendingAction.item.name}
+                </div>
+                <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {pendingAction.item.key_prefix}••••••••
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${keyTypeMeta[pendingAction.item.key_type].badge}`}
+              >
+                {pendingAction.item.key_type}
+              </span>
+            </div>
+          )
+        }
+        confirmLabel={
+          pendingAction?.type === "rotate"
+            ? confirming
+              ? pick("Rotating...", "Đang xoay key...")
+              : pick("Rotate secret", "Xác nhận xoay key")
+            : confirming
+              ? pick("Revoking...", "Đang thu hồi...")
+              : pick("Revoke permanently", "Thu hồi vĩnh viễn")
+        }
+        cancelLabel={pick("Cancel", "Hủy")}
+        loading={confirming}
+        onConfirm={handleConfirmPendingAction}
+        onCancel={() => {
+          if (!confirming) setPendingAction(null);
+        }}
+      />
 
       {/* Show-Once Secret Reveal Modal */}
       {revealedSecret && (

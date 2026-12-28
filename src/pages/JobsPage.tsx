@@ -1,23 +1,46 @@
 import {
   Activity,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   GitBranch,
   Loader2,
   RefreshCw,
+  Search,
+  X,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { JobDetailModal } from "../components/JobDetailModal";
 import { portalApi } from "../lib/api";
 import { useLanguage } from "../lib/i18n";
 import { getRoleTheme } from "../lib/roleTheme";
-import type { JobProgress, PortalJobItem, PortalProfile } from "../types";
+import type {
+  JobProgress,
+  PortalJobItem,
+  PortalJobsPagination,
+  PortalProfile,
+} from "../types";
 
 interface JobsPageProps {
   token: string;
   profile: PortalProfile;
   onNotify: (msg: string, type?: "success" | "error") => void;
+}
+
+function buildPageRange(current: number, total: number): Array<number | "ellipsis"> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | "ellipsis"> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("ellipsis");
+  for (let p = start; p <= end; p++) pages.push(p);
+  if (end < total - 1) pages.push("ellipsis");
+  pages.push(total);
+  return pages;
 }
 
 export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
@@ -26,12 +49,33 @@ export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
   const theme = getRoleTheme(profile.role, lang);
   const [scope, setScope] = useState<"mine" | "all">(canViewAll ? "all" : "mine");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [jobs, setJobs] = useState<PortalJobItem[]>([]);
+  const [pagination, setPagination] = useState<PortalJobsPagination>({
+    page: 1,
+    limit: 10,
+    total: 0,
+    total_pages: 1,
+    has_prev: false,
+    has_next: false,
+  });
   const [loading, setLoading] = useState(true);
 
   const [selectedJob, setSelectedJob] = useState<PortalJobItem | null>(null);
   const [selectedProgress, setSelectedProgress] = useState<JobProgress | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  // Debounce search input -> reset to page 1
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearchQuery(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   const loadJobs = useCallback(
     async (silent = false) => {
@@ -40,9 +84,26 @@ export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
         const res = await portalApi.listJobs(token, {
           scope,
           status: statusFilter,
-          limit: 50,
+          q: searchQuery || undefined,
+          page,
+          limit: pageSize,
         });
         setJobs(res.jobs);
+        if (res.pagination) {
+          setPagination(res.pagination);
+          if (res.pagination.page !== page) {
+            setPage(res.pagination.page);
+          }
+        } else {
+          setPagination({
+            page,
+            limit: pageSize,
+            total: res.jobs.length,
+            total_pages: 1,
+            has_prev: false,
+            has_next: false,
+          });
+        }
       } catch (err) {
         if (!silent) {
           onNotify(
@@ -56,8 +117,16 @@ export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
         if (!silent) setLoading(false);
       }
     },
-    [token, scope, statusFilter, onNotify, pick]
+    [token, scope, statusFilter, searchQuery, page, pageSize, onNotify, pick]
   );
+
+  const pageNumbers = useMemo(
+    () => buildPageRange(pagination.page, pagination.total_pages),
+    [pagination.page, pagination.total_pages]
+  );
+
+  const rangeStart = pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.limit + 1;
+  const rangeEnd = Math.min(pagination.total, pagination.page * pagination.limit);
 
   useEffect(() => {
     void loadJobs();
@@ -124,7 +193,10 @@ export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
             <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium shadow-2xs dark:border-white/[0.1] dark:bg-[#161B26]">
               <button
                 type="button"
-                onClick={() => setScope("all")}
+                onClick={() => {
+                  setScope("all");
+                  setPage(1);
+                }}
                 className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
                   scope === "all"
                     ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
@@ -135,7 +207,10 @@ export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
               </button>
               <button
                 type="button"
-                onClick={() => setScope("mine")}
+                onClick={() => {
+                  setScope("mine");
+                  setPage(1);
+                }}
                 className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
                   scope === "mine"
                     ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
@@ -159,27 +234,56 @@ export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
         </div>
       </div>
 
-      {/* Connected Status Segmented Filter */}
-      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium shadow-2xs dark:border-white/[0.1] dark:bg-[#161B26]">
-        {[
-          { id: "all", label: pick("All", "Tất cả") },
-          { id: "processing", label: pick("Running", "Đang chạy") },
-          { id: "done", label: pick("Completed", "Hoàn tất") },
-          { id: "failed", label: pick("Failed", "Thất bại") },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => setStatusFilter(tab.id)}
-            className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
-              statusFilter === tab.id
-                ? theme.activeFilterTab
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Filter & Search Toolbar */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="inline-flex w-fit rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium shadow-2xs dark:border-white/[0.1] dark:bg-[#161B26]">
+          {[
+            { id: "all", label: pick("All", "Tất cả") },
+            { id: "processing", label: pick("Running", "Đang chạy") },
+            { id: "done", label: pick("Completed", "Hoàn tất") },
+            { id: "failed", label: pick("Failed", "Thất bại") },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setStatusFilter(tab.id);
+                setPage(1);
+              }}
+              className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
+                statusFilter === tab.id
+                  ? theme.activeFilterTab
+                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder={pick(
+              "Search repo, job ID, branch, error...",
+              "Tìm repo, job ID, nhánh, mã lỗi..."
+            )}
+            className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-8 pr-8 text-xs text-slate-900 shadow-2xs focus:border-slate-900 focus:outline-none dark:border-white/[0.1] dark:bg-[#161B26] dark:text-white dark:placeholder-slate-500 dark:focus:border-[#3ECF8E]"
+          />
+          {searchInput && (
+            <button
+              type="button"
+              onClick={() => setSearchInput("")}
+              title={pick("Clear search", "Xóa tìm kiếm")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-slate-400 transition-colors hover:text-slate-700 dark:hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Jobs Table */}
@@ -321,6 +425,80 @@ export function JobsPage({ token, profile, onNotify }: JobsPageProps) {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Server-Side Pagination Footer */}
+        <div className="flex flex-col gap-3 border-t border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.08] dark:bg-[#11151E] dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-3 tabular-nums">
+            <span>
+              {pagination.total === 0
+                ? pick("0 jobs", "0 jobs")
+                : pick(
+                    `Showing ${rangeStart}–${rangeEnd} of ${pagination.total} jobs`,
+                    `Hiển thị ${rangeStart}–${rangeEnd} trên ${pagination.total} jobs`
+                  )}
+            </span>
+
+            <label className="inline-flex items-center gap-1.5">
+              <span>{pick("Per page", "Mỗi trang")}:</span>
+              <select
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                className="cursor-pointer rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-slate-900 focus:outline-none dark:border-white/[0.12] dark:bg-[#161B26] dark:text-slate-200 dark:focus:border-[#3ECF8E]"
+              >
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-1 tabular-nums">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={!pagination.has_prev || loading}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/[0.1] dark:bg-[#161B26] dark:text-slate-200 dark:hover:bg-white/[0.08]"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              {pick("Prev", "Trước")}
+            </button>
+
+            {pageNumbers.map((item, idx) =>
+              item === "ellipsis" ? (
+                <span key={`e-${idx}`} className="px-1.5 text-slate-400">
+                  …
+                </span>
+              ) : (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => setPage(item)}
+                  disabled={loading}
+                  className={`min-w-[2rem] cursor-pointer rounded-md px-2 py-1.5 font-medium transition-colors ${
+                    item === pagination.page
+                      ? "bg-slate-900 text-white dark:bg-[#3ECF8E] dark:text-[#07150E]"
+                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-white/[0.1] dark:bg-[#161B26] dark:text-slate-200 dark:hover:bg-white/[0.08]"
+                  }`}
+                >
+                  {item}
+                </button>
+              )
+            )}
+
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(pagination.total_pages, p + 1))}
+              disabled={!pagination.has_next || loading}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-white/[0.1] dark:bg-[#161B26] dark:text-slate-200 dark:hover:bg-white/[0.08]"
+            >
+              {pick("Next", "Sau")}
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 

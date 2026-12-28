@@ -6,6 +6,7 @@ import type {
   JobProgress,
   PortalAuditLog,
   PortalJobItem,
+  PortalJobsPagination,
   PortalProfile,
   PortalUsageOverview,
   PortalUserRole,
@@ -124,14 +125,26 @@ export const portalApi = {
     });
   },
 
-  listJobs(token: string, params: { scope?: "mine" | "all"; status?: string; limit?: number } = {}) {
+  listJobs(
+    token: string,
+    params: {
+      scope?: "mine" | "all";
+      status?: string;
+      q?: string;
+      page?: number;
+      limit?: number;
+    } = {}
+  ) {
     const qs = new URLSearchParams();
     if (params.scope) qs.set("scope", params.scope);
     if (params.status && params.status !== "all") qs.set("status", params.status);
-    if (params.limit) qs.set("limit", String(params.limit));
-    return requestJson<{ jobs: PortalJobItem[] }>(`/api/v1/portal/jobs?${qs.toString()}`, {
-      token,
-    });
+    if (params.q?.trim()) qs.set("q", params.q.trim());
+    if (params.page && params.page > 0) qs.set("page", String(params.page));
+    if (params.limit && params.limit > 0) qs.set("limit", String(params.limit));
+    return requestJson<{ jobs: PortalJobItem[]; pagination?: PortalJobsPagination }>(
+      `/api/v1/portal/jobs?${qs.toString()}`,
+      { token }
+    );
   },
 
   getJobDetail(token: string, jobId: string) {

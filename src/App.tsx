@@ -333,24 +333,33 @@ export default function App() {
             </AnimatePresence>
           </Layout>
 
-          {toast && (
-            <div className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-lg dark:border-white/[0.12] dark:bg-[#161B26]">
-              {toast.type === "error" ? (
-                <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 dark:text-[#3ECF8E]" />
-              )}
-              <span className="text-slate-800 dark:text-slate-100">{toast.message}</span>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                aria-label={pick("Dismiss notification", "Đóng thông báo")}
-                className="ml-1 cursor-pointer rounded p-0.5 text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-200"
+          <AnimatePresence>
+            {toast && (
+              <motion.div
+                key={toast.id}
+                initial={{ opacity: 0, y: 16, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 12, scale: 0.96 }}
+                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-lg dark:border-white/[0.12] dark:bg-[#161B26]"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+                {toast.type === "error" ? (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 dark:text-[#3ECF8E]" />
+                )}
+                <span className="text-slate-800 dark:text-slate-100">{toast.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setToast(null)}
+                  aria-label={pick("Dismiss notification", "Đóng thông báo")}
+                  className="ml-1 cursor-pointer rounded p-0.5 text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </>
       )}
     </MotionConfig>
