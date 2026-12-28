@@ -17,6 +17,7 @@ interface LiveLogViewerProps {
   token: string;
   jobId: string;
   jobStatus?: string | null;
+  apiKey?: string;
   compact?: boolean;
 }
 
@@ -48,6 +49,7 @@ export function LiveLogViewer({
   token,
   jobId,
   jobStatus,
+  apiKey,
   compact = false,
 }: LiveLogViewerProps) {
   const { pick } = useLanguage();
@@ -62,38 +64,170 @@ export function LiveLogViewer({
 
   const scrollBoxRef = useRef<HTMLDivElement | null>(null);
   const seenSeqRef = useRef<Set<number>>(new Set());
+  const maxSeqRef = useRef<number>(0);
+  const jobStatusRef = useRef<string | null | undefined>(jobStatus);
+  jobStatusRef.current = jobStatus;
 
   useEffect(() => {
     setLogs([]);
     seenSeqRef.current = new Set();
+    maxSeqRef.current = 0;
     setStreamState("connecting");
     setErrorMsg(null);
 
-    const stop = portalApi.streamJobLogs(token, jobId, {
-      onOpen: () => {
-        setStreamState(jobStatus === "processing" ? "live" : "connecting");
-      },
-      onLog: (entry) => {
-        if (seenSeqRef.current.has(entry.seq)) return;
+    let disposed = false;
+    let sseOpened = false;
+    let ended = false;
+    let fallbackPollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const trimmedApiKey = apiKey?.trim() || undefined;
+
+    const appendEntries = (entries: JobLogEntry[]) => {
+      if (disposed || entries.length === 0) return;
+      const fresh: JobLogEntry[] = [];
+      for (const entry of entries) {
+        if (seenSeqRef.current.has(entry.seq)) continue;
         seenSeqRef.current.add(entry.seq);
-        setLogs((prev) => {
-          const next = [...prev, entry];
-          return next.length > 800 ? next.slice(next.length - 800) : next;
+        if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
+        fresh.push(entry);
+      }
+      if (fresh.length === 0) return;
+      setLogs((prev) => {
+        const next = [...prev, ...fresh];
+        return next.length > 800 ? next.slice(next.length - 800) : next;
+      });
+    };
+
+    const stopFallbackPoll = () => {
+      if (fallbackPollTimer !== null) {
+        clearInterval(fallbackPollTimer);
+        fallbackPollTimer = null;
+      }
+    };
+
+    const fetchSnapshot = async (): Promise<boolean> => {
+      if (disposed || ended) return false;
+      try {
+        const data = await portalApi.getJobLogs(token, jobId, {
+          afterSeq: maxSeqRef.current,
+          ...(trimmedApiKey ? { apiKey: trimmedApiKey } : {}),
         });
-      },
-      onEnd: () => {
-        setStreamState("ended");
-      },
-      onError: (msg) => {
+        if (disposed) return false;
+        appendEntries(data.logs);
+        if (data.last_seq > maxSeqRef.current) maxSeqRef.current = data.last_seq;
+        setErrorMsg(null);
+        if (data.status !== "processing") {
+          ended = true;
+          stopFallbackPoll();
+          setStreamState("ended");
+        } else {
+          setStreamState("live");
+        }
+        return true;
+      } catch (err) {
+        if (disposed) return false;
+        const msg = err instanceof Error ? err.message : "Failed to load logs";
         setErrorMsg(msg);
         setStreamState("error");
+        stopFallbackPoll();
+        return false;
+      }
+    };
+
+    const startFallbackPoll = () => {
+      if (disposed || ended || fallbackPollTimer !== null) return;
+      void fetchSnapshot();
+      fallbackPollTimer = setInterval(() => {
+        void fetchSnapshot();
+      }, 2500);
+    };
+
+    // Nạp ngay snapshot hiện có (<100ms) để người dùng thấy log tức thì mà không phải chờ SSE handshake
+    void fetchSnapshot();
+
+    const stopSse = portalApi.streamJobLogs(
+      token,
+      jobId,
+      {
+        onOpen: () => {
+          if (disposed || ended) return;
+          sseOpened = true;
+          stopFallbackPoll();
+          setErrorMsg(null);
+          setStreamState(jobStatusRef.current === "processing" ? "live" : "ended");
+        },
+        onLog: (entry) => {
+          appendEntries([entry]);
+          if (!ended && jobStatusRef.current === "processing") {
+            setStreamState("live");
+          }
+        },
+        onEnd: () => {
+          if (disposed) return;
+          ended = true;
+          stopFallbackPoll();
+          setStreamState("ended");
+        },
+        onError: (msg) => {
+          if (disposed || ended) return;
+          // Nếu lỗi quyền/không tìm thấy (404/401/403) thì báo lỗi thẳng; còn lỗi đứt kết nối SSE khi job đang chạy thì tự fallback sang polling
+          const isTerminalAuthError = /not found|unauthorized|forbidden|disabled/i.test(msg);
+          if (!isTerminalAuthError && jobStatusRef.current === "processing") {
+            startFallbackPoll();
+          } else {
+            setErrorMsg(msg);
+            setStreamState("error");
+          }
+        },
       },
-    });
+      trimmedApiKey ? { apiKey: trimmedApiKey } : undefined
+    );
+
+    // Nếu sau 4 giây SSE vẫn chưa mở được (VD proxy/antivirus giữ buffer), tự chuyển sang polling định kỳ
+    const sseWatchdog = setTimeout(() => {
+      if (!disposed && !ended && !sseOpened && jobStatusRef.current === "processing") {
+        startFallbackPoll();
+      }
+    }, 4000);
 
     return () => {
-      stop();
+      disposed = true;
+      clearTimeout(sseWatchdog);
+      stopFallbackPoll();
+      stopSse();
     };
-  }, [token, jobId, jobStatus, reconnectTick]);
+  }, [token, jobId, apiKey, reconnectTick]);
+
+  // Đồng bộ trạng thái kết thúc khi jobStatus từ polling bên ngoài chuyển sang done/failed
+  useEffect(() => {
+    if (jobStatus && jobStatus !== "processing" && streamState === "live") {
+      const trimmedApiKey = apiKey?.trim() || undefined;
+      void portalApi
+        .getJobLogs(token, jobId, {
+          afterSeq: maxSeqRef.current,
+          ...(trimmedApiKey ? { apiKey: trimmedApiKey } : {}),
+        })
+        .then((data) => {
+          const fresh: JobLogEntry[] = [];
+          for (const entry of data.logs) {
+            if (seenSeqRef.current.has(entry.seq)) continue;
+            seenSeqRef.current.add(entry.seq);
+            if (entry.seq > maxSeqRef.current) maxSeqRef.current = entry.seq;
+            fresh.push(entry);
+          }
+          if (fresh.length > 0) {
+            setLogs((prev) => {
+              const next = [...prev, ...fresh];
+              return next.length > 800 ? next.slice(next.length - 800) : next;
+            });
+          }
+          setStreamState("ended");
+        })
+        .catch(() => {
+          setStreamState("ended");
+        });
+    }
+  }, [jobStatus, streamState, token, jobId, apiKey]);
 
   const counts = useMemo(() => {
     let info = 0;
@@ -255,7 +389,7 @@ export function LiveLogViewer({
             </span>
           </button>
 
-          {streamState === "error" && (
+          {(streamState === "error" || streamState === "connecting") && (
             <button
               type="button"
               onClick={() => setReconnectTick((n) => n + 1)}

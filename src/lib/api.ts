@@ -154,6 +154,30 @@ export const portalApi = {
     );
   },
 
+  getJobLogs(
+    token: string,
+    jobId: string,
+    options?: {
+      afterSeq?: number;
+      apiKey?: string;
+    }
+  ) {
+    const qs = new URLSearchParams();
+    if (options?.afterSeq && options.afterSeq > 0) {
+      qs.set("after_seq", String(options.afterSeq));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return requestJson<{
+      job_id: string;
+      status: string;
+      logs: JobLogEntry[];
+      last_seq: number;
+    }>(`/api/v1/portal/jobs/${encodeURIComponent(jobId)}/logs${suffix}`, {
+      token,
+      ...(options?.apiKey?.trim() ? { apiKey: options.apiKey.trim() } : {}),
+    });
+  },
+
   /**
    * Streams real-time + historical job logs via SSE using Authorization Bearer header
    * (never exposes JWT in query string). Returns an abort/unsubscribe function.
@@ -166,11 +190,16 @@ export const portalApi = {
       onLog: (entry: JobLogEntry) => void;
       onEnd?: (status: string) => void;
       onError?: (message: string) => void;
+    },
+    options?: {
+      apiKey?: string;
     }
   ): () => void {
     const controller = new AbortController();
+    const trimmedApiKey = options?.apiKey?.trim();
 
     void (async () => {
+      let receivedEnd = false;
       try {
         const resp = await fetch(
           `${API_BASE_URL}/api/v1/portal/jobs/${encodeURIComponent(jobId)}/logs/stream`,
@@ -179,6 +208,7 @@ export const portalApi = {
             headers: {
               Authorization: `Bearer ${token}`,
               Accept: "text/event-stream",
+              ...(trimmedApiKey ? { "X-API-Key": trimmedApiKey } : {}),
             },
             signal: controller.signal,
           }
@@ -224,12 +254,17 @@ export const portalApi = {
               if (eventType === "log") {
                 callbacks.onLog(parsed as unknown as JobLogEntry);
               } else if (eventType === "end") {
+                receivedEnd = true;
                 callbacks.onEnd?.(String(parsed.status ?? "done"));
               }
             } catch {
               // ignore non-JSON SSE frames
             }
           }
+        }
+
+        if (!receivedEnd && !controller.signal.aborted) {
+          callbacks.onError?.("Log stream disconnected");
         }
       } catch (err) {
         if (controller.signal.aborted) return;

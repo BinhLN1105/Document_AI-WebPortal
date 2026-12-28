@@ -1376,6 +1376,7 @@ console.log("Created job:", job_id);`;
                 {showLiveLogs && (
                   <LiveLogViewer
                     token={token}
+                    apiKey={apiKey}
                     jobId={jobId}
                     jobStatus={jobStatus}
                     compact
