@@ -1,23 +1,42 @@
 import {
-  AlertTriangle,
-  Check,
-  Copy,
-  KeyRound,
+  Ban,
+  CheckCircle2,
+  Clock,
+  Eye,
+  EyeOff,
   Pause,
   Play,
   Plus,
-  RefreshCw,
   RotateCw,
-  ShieldAlert,
   Trash2,
-  X,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ConfirmDialog } from "../components/ConfirmDialog";
-import { API_BASE_URL, portalApi } from "../lib/api";
-import { useLanguage } from "../lib/i18n";
-import { getRoleTheme } from "../lib/roleTheme";
-import type { ApiKeyItem, ApiKeyType, PortalProfile } from "../types";
+import { AnimatePresence } from "motion/react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  Badge,
+  Button,
+  Cell,
+  ConfirmDialog,
+  CopyButton,
+  DataTable,
+  Dialog,
+  EmptyState,
+  Field,
+  IconButton,
+  Loading,
+  Notice,
+  PageHeader,
+  Panel,
+  RefreshButton,
+  Row,
+  Segmented,
+  TABLE_PAGE,
+  TABLE_PANEL,
+} from "@/components/portal-kit";
+import { portalApi } from "@/lib/api";
+import { describeError } from "@/lib/errors";
+import { useLanguage } from "@/lib/i18n";
+import type { ApiKeyItem, ApiKeyType, PortalProfile } from "@/types";
 
 interface ApiKeysPageProps {
   token: string;
@@ -25,47 +44,57 @@ interface ApiKeysPageProps {
   onNotify: (msg: string, type?: "success" | "error") => void;
 }
 
+/** Created by the server for the Playground; the API rejects changes to it. */
+function isDefaultKey(item: ApiKeyItem): boolean {
+  return item.name === "Default" && item.key_type === "sandbox";
+}
+
+/** An email that wraps before the @ first, and anywhere else only when it still does not fit. */
+function EmailText({ email }: { email: string }) {
+  const at = email.lastIndexOf("@");
+  return (
+    <div className="min-w-24 [overflow-wrap:anywhere]">
+      {email.slice(0, at)}
+      <wbr />
+      {email.slice(at)}
+    </div>
+  );
+}
+
 export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
-  const { lang, dateLocale, pick } = useLanguage();
+  const { dateLocale, pick } = useLanguage();
   const isAdmin = profile.role === "admin";
   const isViewer = profile.role === "viewer";
   const canViewAll = isAdmin;
-  const theme = getRoleTheme(profile.role, lang);
 
   const keyTypeMeta: Record<
     ApiKeyType,
-    { label: string; desc: string; badge: string; defaultRpm: number; defaultQuota: number }
+    { label: string; desc: string; defaultRpm: number; defaultQuota: number }
   > = {
     service: {
-      label: pick("Service key (Production)", "Service Key (Production)"),
+      label: pick("Service", "Service"),
       desc: pick(
-        "For backend integrations such as Team 2.2 RAG with analyze and read scopes and high quotas.",
-        "Dành cho server tích hợp (vd: Nhóm 2.2 RAG) với đầy đủ quyền analyze và read, hạn mức cao."
+        "For servers in production. Can start jobs and read results, with high limits.",
+        "Dành cho server chạy thật. Tạo job và đọc kết quả, hạn mức cao."
       ),
-      badge:
-        "bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-200 dark:border-indigo-400/30",
       defaultRpm: 120,
       defaultQuota: 200,
     },
     sandbox: {
-      label: pick("Sandbox key (Dev / Test)", "Sandbox Key (Dev / Test)"),
+      label: pick("Sandbox", "Sandbox"),
       desc: pick(
-        "For developer testing with moderate request rate limits and daily job quotas.",
-        "Dành cho lập trình viên thử nghiệm API với rate limit và quota ngày vừa phải."
+        "For development and testing, with moderate limits.",
+        "Dành cho phát triển và thử nghiệm, hạn mức vừa phải."
       ),
-      badge:
-        "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-200 dark:border-sky-400/30",
       defaultRpm: 30,
       defaultQuota: 25,
     },
     readonly: {
-      label: pick("Read-only key", "Read-Only Key"),
+      label: pick("Read-only", "Chỉ đọc"),
       desc: pick(
-        "Allows GET requests to read completed documentation while blocking POST analyze jobs.",
-        "Chỉ cho phép gọi GET xem kết quả tài liệu, chặn POST tạo job mới."
+        "Can read finished documentation but cannot start jobs.",
+        "Đọc được tài liệu đã xong, không tạo được job mới."
       ),
-      badge:
-        "bg-slate-100 text-slate-700 border-slate-200 dark:bg-white/[0.08] dark:text-slate-300 dark:border-white/[0.12]",
       defaultRpm: 60,
       defaultQuota: 0,
     },
@@ -89,28 +118,31 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
     keyName: string;
     rawKey: string;
   } | null>(null);
+  const [secretShown, setSecretShown] = useState(false);
+  const [closeWarning, setCloseWarning] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<{
-    type: "rotate" | "revoke";
+    kind: "rotate" | "revoke";
     item: ApiKeyItem;
   } | null>(null);
-  const [confirming, setConfirming] = useState(false);
-  const [copiedKey, setCopiedKey] = useState(false);
-  const [copiedCurl, setCopiedCurl] = useState(false);
 
-  const loadKeys = useCallback(async () => {
-    setLoading(true);
+  /** Only the newest request may update the list; an older one can answer later. */
+  const requestRef = useRef(0);
+
+  const loadKeys = useCallback(async (silent = false) => {
+    const requestId = ++requestRef.current;
+    if (!silent) setLoading(true);
     try {
       const res = await portalApi.listKeys(token, scope);
-      setKeys(res.keys);
+      if (requestId === requestRef.current) setKeys(res.keys);
     } catch (err) {
+      if (requestId !== requestRef.current) return;
       onNotify(
-        err instanceof Error
-          ? err.message
-          : pick("Failed to load API keys.", "Không tải được danh sách API Key."),
+        describeError(err, pick, pick("Failed to load API keys.", "Không tải được danh sách API Key.")),
         "error"
       );
     } finally {
-      setLoading(false);
+      if (requestId === requestRef.current) setLoading(false);
     }
   }, [token, scope, onNotify, pick]);
 
@@ -124,10 +156,26 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
     setDailyQuota(keyTypeMeta[nextType].defaultQuota);
   }
 
+  function revealSecret(secret: { title: string; keyName: string; rawKey: string }) {
+    setSecretShown(false);
+    setCloseWarning(false);
+    setRevealedSecret(secret);
+  }
+
+  // The secret cannot be shown again, so the first attempt to leave without copying only warns.
+  function closeSecret() {
+    if (!closeWarning) {
+      setCloseWarning(true);
+      return;
+    }
+    setRevealedSecret(null);
+  }
+
   async function handleCreateKey(e: FormEvent) {
     e.preventDefault();
     if (!keyName.trim()) return;
     setCreating(true);
+    setCreateError(null);
     try {
       const expiresAt =
         expiresDays && Number(expiresDays) > 0
@@ -146,19 +194,14 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
       setCreateOpen(false);
       setKeyName("");
       setExpiresDays("");
-      setRevealedSecret({
-        title: pick("New API key created", "API Key mới đã được khởi tạo"),
+      revealSecret({
+        title: pick("API key created", "Đã tạo API key"),
         keyName: res.key.name,
         rawKey: res.raw_key,
       });
-      await loadKeys();
+      await loadKeys(true);
     } catch (err) {
-      onNotify(
-        err instanceof Error
-          ? err.message
-          : pick("Unable to create API key.", "Không thể tạo API Key."),
-        "error"
-      );
+      setCreateError(describeError(err, pick, pick("Unable to create API key.", "Không thể tạo API Key.")));
     } finally {
       setCreating(false);
     }
@@ -171,14 +214,12 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
       onNotify(
         item.is_active
           ? pick(`Paused key "${item.name}".`, `Đã tạm dừng key "${item.name}".`)
-          : pick(`Resumed key "${item.name}".`, `Đã kích hoạt lại key "${item.name}".`)
+          : pick(`Resumed key "${item.name}".`, `Đã bật lại key "${item.name}".`)
       );
-      await loadKeys();
+      await loadKeys(true);
     } catch (err) {
       onNotify(
-        err instanceof Error
-          ? err.message
-          : pick("Status update failed.", "Cập nhật trạng thái thất bại."),
+        describeError(err, pick, pick("Status update failed.", "Cập nhật trạng thái thất bại.")),
         "error"
       );
     } finally {
@@ -186,370 +227,338 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
     }
   }
 
-  function requestRotate(item: ApiKeyItem) {
-    setPendingAction({ type: "rotate", item });
-  }
-
-  function requestRevoke(item: ApiKeyItem) {
-    setPendingAction({ type: "revoke", item });
-  }
-
-  async function handleConfirmPendingAction() {
-    if (!pendingAction) return;
-    const { type, item } = pendingAction;
-    setConfirming(true);
+  async function handleRotate(item: ApiKeyItem) {
     setBusyId(item.id);
     try {
-      if (type === "rotate") {
-        const res = await portalApi.rotateKey(token, item.id);
-        setPendingAction(null);
-        setRevealedSecret({
-          title: pick("API key rotated successfully", "API Key đã được xoay thành công"),
-          keyName: res.key.name,
-          rawKey: res.raw_key,
-        });
-        await loadKeys();
-      } else {
-        await portalApi.revokeKey(token, item.id);
-        setPendingAction(null);
-        onNotify(pick(`Revoked key "${item.name}".`, `Đã thu hồi vĩnh viễn key "${item.name}".`));
-        await loadKeys();
-      }
+      const res = await portalApi.rotateKey(token, item.id);
+      setPendingAction(null);
+      revealSecret({
+        title: pick("API key rotated", "Đã xoay API key"),
+        keyName: res.key.name,
+        rawKey: res.raw_key,
+      });
+      await loadKeys(true);
     } catch (err) {
       onNotify(
-        err instanceof Error
-          ? err.message
-          : type === "rotate"
-            ? pick("Rotate failed.", "Xoay key thất bại.")
-            : pick("Revoke failed.", "Thu hồi key thất bại."),
+        describeError(err, pick, pick("Rotate failed.", "Xoay key thất bại.")),
         "error"
       );
     } finally {
-      setConfirming(false);
       setBusyId(null);
     }
   }
 
-  function copyText(text: string, which: "key" | "curl") {
-    void navigator.clipboard.writeText(text);
-    if (which === "key") {
-      setCopiedKey(true);
-      setTimeout(() => setCopiedKey(false), 2000);
-    } else {
-      setCopiedCurl(true);
-      setTimeout(() => setCopiedCurl(false), 2000);
+  async function handleRevoke(item: ApiKeyItem) {
+    setBusyId(item.id);
+    try {
+      await portalApi.revokeKey(token, item.id);
+      setPendingAction(null);
+      onNotify(pick(`Revoked key "${item.name}".`, `Đã thu hồi vĩnh viễn key "${item.name}".`));
+      await loadKeys(true);
+    } catch (err) {
+      onNotify(
+        describeError(err, pick, pick("Revoke failed.", "Thu hồi key thất bại.")),
+        "error"
+      );
+    } finally {
+      setBusyId(null);
     }
   }
 
+  function statusBadge(item: ApiKeyItem) {
+    if (item.revoked_at) {
+      return (
+        <Badge tone="bad" icon={Ban}>
+          {pick("Revoked", "Đã thu hồi")}
+        </Badge>
+      );
+    }
+    if (item.expires_at && new Date(item.expires_at).getTime() < Date.now()) {
+      return (
+        <Badge tone="warn" icon={Clock}>
+          {pick("Expired", "Hết hạn")}
+        </Badge>
+      );
+    }
+    return item.is_active ? (
+      <Badge tone="ok" icon={CheckCircle2}>
+        {pick("Active", "Hoạt động")}
+      </Badge>
+    ) : (
+      <Badge icon={Pause}>{pick("Paused", "Tạm dừng")}</Badge>
+    );
+  }
+
+  /** Names repeat, so a dialog also shows what sets this key apart. */
+  function keyDetails(item: ApiKeyItem) {
+    return [
+      { label: "Key", value: <span className="font-mono">{item.key_prefix}••••</span> },
+      { label: pick("Type", "Loại"), value: keyTypeMeta[item.key_type].label },
+      ...(item.owner_email
+        ? [{ label: pick("User", "Người dùng"), value: item.owner_email }]
+        : []),
+      {
+        label: pick("Last used", "Dùng lần cuối"),
+        value: item.last_used_at
+          ? new Date(item.last_used_at).toLocaleString(dateLocale)
+          : pick("Never", "Chưa dùng"),
+      },
+    ];
+  }
+
+  const createButton = (
+    <Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)}>
+      {pick("Create API key", "Tạo API key")}
+    </Button>
+  );
+
+  const columns = {
+    name: pick("Name", "Tên"),
+    ...(scope === "all" ? { owner: pick("User", "Người dùng") } : {}),
+    type: pick("Type", "Loại"),
+    status: pick("Status", "Trạng thái"),
+    limits: pick("Limits", "Hạn mức"),
+    lastUsed: pick("Last used", "Dùng lần cuối"),
+    ...(isViewer ? {} : { actions: pick("Actions", "Thao tác") }),
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {pick("API keys", "Quản lý API Keys")}
-          </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            {pick(
-              "Issue X-API-Key credentials with per-client scopes, request rate limits, and daily job quotas.",
-              "Cấp phát khóa xác thực X-API-Key với phạm vi quyền, giới hạn tốc độ và hạn mức job riêng cho từng client."
+    <div className={TABLE_PAGE}>
+      <PageHeader
+        title="API Keys"
+        description={pick(
+          "Give each app its own key, so you can limit, pause, or revoke one without affecting the others.",
+          "Cấp cho mỗi ứng dụng một key riêng, để giới hạn, tạm dừng hoặc thu hồi mà không ảnh hưởng ứng dụng khác."
+        )}
+        actions={
+          <>
+            {canViewAll && (
+              <Segmented
+                label={pick("Keys shown", "Phạm vi key")}
+                value={scope}
+                onChange={setScope}
+                options={[
+                  { id: "all", label: pick("Everyone", "Tất cả") },
+                  { id: "mine", label: pick("Mine", "Của tôi") },
+                ]}
+              />
             )}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {canViewAll && (
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium shadow-2xs dark:border-white/[0.1] dark:bg-[#161B26]">
-              <button
-                type="button"
-                onClick={() => setScope("all")}
-                className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
-                  scope === "all"
-                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                }`}
-              >
-                {pick("All keys", "Tất cả keys")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setScope("mine")}
-                className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
-                  scope === "mine"
-                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                }`}
-              >
-                {pick("Mine", "Của tôi")}
-              </button>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void loadKeys()}
-            disabled={loading}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.1] dark:bg-[#161B26] dark:text-slate-200 dark:hover:bg-[#1E2534]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            {pick("Refresh", "Làm mới")}
-          </button>
-
-          {!isViewer && (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold shadow-xs transition-colors ${theme.primaryButton}`}
-            >
-              <Plus className="h-4 w-4" />
-              {isAdmin
-                ? pick("Create API key", "Cấp API Key mới")
-                : pick("New sandbox key", "Tạo Sandbox / Read-only Key")}
-            </button>
-          )}
-        </div>
-      </div>
+            <RefreshButton loading={loading} onClick={() => void loadKeys()} />
+            {!isViewer && createButton}
+          </>
+        }
+      />
 
       {isViewer && (
-        <div className="flex items-center gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-          <span>
-            {pick(
-              "New accounts start as Viewer (read-only) to protect LLM quotas. Ask an Admin to promote your role to Developer to create keys.",
-              "Tài khoản mới mặc định có vai trò Viewer (chỉ xem, chưa tạo được API Key để bảo vệ quota LLM). Liên hệ Admin để nâng quyền lên Developer."
-            )}
-          </span>
-        </div>
+        <Notice tone="warn" title={pick("Your account is view-only", "Tài khoản của bạn chỉ được xem")}>
+          {pick(
+            "Ask an admin to change your role to Developer to create keys.",
+            "Hãy nhờ Admin đổi vai trò sang Developer để tạo key."
+          )}
+        </Notice>
       )}
 
-      {/* Keys Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-white/[0.08] dark:bg-[#161B26]">
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-white/[0.08]">
-            <thead className="bg-slate-50 text-xs font-semibold text-slate-500 dark:bg-[#11151E] dark:text-slate-400">
-              <tr>
-                <th className="px-4 py-3">{pick("Name and prefix", "Tên và Prefix")}</th>
-                <th className="px-4 py-3">{pick("Type and scopes", "Loại và Scopes")}</th>
-                <th className="px-4 py-3">{pick("Limits", "Giới hạn")}</th>
-                <th className="px-4 py-3">{pick("Status", "Trạng thái")}</th>
-                <th className="px-4 py-3">{pick("Last used", "Lần dùng cuối")}</th>
-                {!isViewer && <th className="px-4 py-3 text-right">{pick("Actions", "Thao tác")}</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-              {loading && keys.length === 0 ? (
-                <tr>
-                  <td colSpan={isViewer ? 5 : 6} className="px-4 py-10 text-center text-slate-400 dark:text-slate-500">
-                    {pick("Loading API keys...", "Đang tải danh sách API Key...")}
-                  </td>
-                </tr>
-              ) : keys.length === 0 ? (
-                <tr>
-                  <td colSpan={isViewer ? 5 : 6} className="px-4 py-12 text-center">
-                    <KeyRound className="mx-auto mb-2 h-8 w-8 text-slate-300 dark:text-slate-600" />
-                    <div className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                      {pick("No API keys yet", "Chưa có API Key nào")}
+      <Panel className={TABLE_PANEL}>
+        {loading ? (
+          <Loading>{pick("Loading API keys...", "Đang tải API key...")}</Loading>
+        ) : keys.length === 0 ? (
+          <EmptyState
+            title={pick("No API keys yet", "Chưa có API key nào")}
+            body={
+              isViewer
+                ? undefined
+                : pick(
+                    "Create a key to call the API from your app or try it in the Playground.",
+                    "Tạo một key để gọi API từ ứng dụng hoặc thử trong Playground."
+                  )
+            }
+            action={!isViewer && createButton}
+          />
+        ) : (
+          <DataTable label="API Keys" columns={Object.values(columns)}>
+            {keys.map((item, i) => {
+              const isBusy = busyId === item.id;
+              return (
+                <Row key={item.id} index={i}>
+                  <Cell>
+                    <div className="font-medium break-words">{item.name}</div>
+                    <div className="mt-0.5 font-mono text-[13px] text-faint">
+                      {item.key_prefix}••••
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {pick(
-                        "Create a key to integrate Team 2.2 RAG or test in the Playground.",
-                        "Nhấn nút tạo khóa ở góc trên để cấp key tích hợp hoặc thử nghiệm."
+                  </Cell>
+                  {scope === "all" && (
+                    <Cell label={columns.owner}>
+                      {item.owner_email ? (
+                        <EmailText email={item.owner_email} />
+                      ) : (
+                        <span className="text-faint">{pick("Unknown user", "Không rõ")}</span>
                       )}
-                    </p>
-                  </td>
-                </tr>
-              ) : (
-                keys.map((item) => {
-                  const isRevoked = Boolean(item.revoked_at);
-                  const isExpired =
-                    Boolean(item.expires_at) && new Date(item.expires_at!).getTime() < Date.now();
-                  const isBusy = busyId === item.id;
-                  const meta = keyTypeMeta[item.key_type];
-
-                  return (
-                    <tr
-                      key={item.id}
-                      className={
-                        isRevoked
-                          ? "bg-slate-50/70 opacity-65 dark:bg-white/[0.02]"
-                          : "hover:bg-slate-50/70 dark:hover:bg-white/[0.03]"
-                      }
-                    >
-                      <td className="px-4 py-3.5">
-                        <div className="font-medium text-slate-900 dark:text-white">{item.name}</div>
-                        <div className="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400">
-                          {item.key_prefix}••••••••
-                        </div>
-                      </td>
-
-                      <td className="px-4 py-3.5">
-                        <span
-                          className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-medium ${meta.badge}`}
-                        >
-                          {item.key_type}
-                        </span>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {item.scopes.map((sc) => (
-                            <span
-                              key={sc}
-                              className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600 dark:bg-white/[0.07] dark:text-slate-300"
-                            >
-                              {sc}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-
-                      <td className="px-4 py-3.5 text-xs text-slate-600 tabular-nums dark:text-slate-300">
-                        <div>
-                          <strong>{item.rate_limit_per_min}</strong> {pick("req/min", "req/phút")}
-                        </div>
-                        <div className="text-slate-500 dark:text-slate-400">
-                          {item.daily_job_quota > 0
-                            ? `${item.daily_job_quota} ${pick("jobs/day", "jobs/ngày")}`
-                            : pick("Unlimited / Read-only", "Không giới hạn / Chỉ đọc")}
-                        </div>
-                      </td>
-
-                      <td className="px-4 py-3.5">
-                        {isRevoked ? (
-                          <span className="inline-flex items-center rounded-md bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                            {pick("Revoked", "Đã thu hồi")}
-                          </span>
-                        ) : isExpired ? (
-                          <span className="inline-flex items-center rounded-md bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
-                            {pick("Expired", "Hết hạn")}
-                          </span>
-                        ) : item.is_active ? (
-                          <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-[#3ECF8E]" />
-                            {pick("Active", "Hoạt động")}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded-md bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-700 dark:bg-white/[0.1] dark:text-slate-300">
-                            {pick("Paused", "Tạm dừng")}
-                          </span>
-                        )}
-                        {item.expires_at && !isRevoked && (
-                          <div className="mt-1 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
-                            {pick("Expires", "HSD")}:{" "}
-                            {new Date(item.expires_at).toLocaleDateString(dateLocale)}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                        {item.last_used_at
-                          ? new Date(item.last_used_at).toLocaleString(dateLocale)
-                          : pick("Never used", "Chưa sử dụng")}
-                      </td>
-
-                      {!isViewer && (
-                        <td className="px-4 py-3.5 text-right">
-                          {!isRevoked ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => void handleToggleActive(item)}
-                                title={
-                                  item.is_active
-                                    ? pick("Pause key", "Tạm dừng key")
-                                    : pick("Resume key", "Kích hoạt lại key")
-                                }
-                                className="cursor-pointer rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-slate-100 disabled:opacity-40 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-white/[0.08]"
-                              >
-                                {item.is_active ? (
-                                  <Pause className="h-3.5 w-3.5" />
-                                ) : (
-                                  <Play className="h-3.5 w-3.5 text-emerald-600 dark:text-[#3ECF8E]" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => requestRotate(item)}
-                                title={pick("Rotate secret", "Xoay mã bí mật mới")}
-                                className="cursor-pointer rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-blue-500/15 dark:hover:text-blue-300"
-                              >
-                                <RotateCw className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => requestRevoke(item)}
-                                title={pick("Revoke permanently", "Thu hồi vĩnh viễn")}
-                                className="cursor-pointer rounded-lg border border-slate-200 p-1.5 text-slate-600 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 dark:border-white/[0.1] dark:text-slate-300 dark:hover:bg-rose-500/15 dark:hover:text-rose-300"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-xs text-slate-400 dark:text-slate-500">-</span>
-                          )}
-                        </td>
-                      )}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Create Key Modal */}
-      {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.1] dark:bg-[#161B26]">
-            <div className="mb-5 flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                {pick("Create API key", "Tạo API Key mới")}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setCreateOpen(false)}
-                className="cursor-pointer rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-white/[0.08] dark:hover:text-slate-200"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateKey} className="space-y-4">
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {pick("Key name", "Tên định danh Key")}
-                </label>
-                <input
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={80}
-                  value={keyName}
-                  onChange={(e) => setKeyName(e.target.value)}
-                  placeholder={pick(
-                    "e.g. Team 2.2 RAG Production Server",
-                    "VD: Team 2.2 RAG Production Server"
+                    </Cell>
                   )}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/10 dark:border-white/[0.14] dark:bg-[#11151E] dark:text-white dark:placeholder-slate-500 dark:focus:border-[#3ECF8E] dark:focus:ring-[#3ECF8E]/20"
-                />
-              </div>
+                  <Cell label={columns.type}>
+                    <div>{keyTypeMeta[item.key_type].label}</div>
+                    <div className="mt-0.5 text-[13px] text-faint">
+                      {item.scopes
+                        .map((scopeId) =>
+                          scopeId === "docs:analyze"
+                            ? pick("start jobs", "tạo job")
+                            : pick("read docs", "đọc tài liệu")
+                        )
+                        .join(", ")}
+                    </div>
+                  </Cell>
+                  <Cell label={columns.status}>
+                    {statusBadge(item)}
+                    {item.expires_at && !item.revoked_at && (
+                      <div className="mt-1 font-mono text-[13px] text-faint tabular-nums">
+                        {pick("Until", "Đến")} {new Date(item.expires_at).toLocaleDateString(dateLocale)}
+                      </div>
+                    )}
+                  </Cell>
+                  <Cell label={columns.limits}>
+                    <div className="font-mono text-[13px] tabular-nums">
+                      {item.rate_limit_per_min} {pick("requests/min", "request/phút")}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[13px] text-faint tabular-nums">
+                      {item.daily_job_quota > 0
+                        ? `${item.daily_job_quota} ${pick("jobs/day", "job/ngày")}`
+                        : item.scopes.includes("docs:analyze")
+                          ? pick("No daily job limit", "Không giới hạn job/ngày")
+                          : pick("Cannot start jobs", "Không tạo được job")}
+                    </div>
+                  </Cell>
+                  <Cell label={columns.lastUsed}>
+                    <span className="font-mono text-[13px] text-soft tabular-nums">
+                      {item.last_used_at
+                        ? new Date(item.last_used_at).toLocaleString(dateLocale)
+                        : pick("Never", "Chưa dùng")}
+                    </span>
+                  </Cell>
+                  {!isViewer && (
+                    <Cell label={columns.actions}>
+                      {item.revoked_at ? (
+                        <span className="text-faint">{pick("None", "Không có")}</span>
+                      ) : (
+                        <div className="-my-2 -ml-3 flex">
+                          <IconButton
+                            label={
+                              item.is_active
+                                ? pick(`Pause ${item.name}`, `Tạm dừng ${item.name}`)
+                                : pick(`Resume ${item.name}`, `Bật lại ${item.name}`)
+                            }
+                            tooltip={item.is_active ? pick("Pause", "Tạm dừng") : pick("Resume", "Bật lại")}
+                            icon={item.is_active ? Pause : Play}
+                            disabled={isBusy || isDefaultKey(item)}
+                            onClick={() => void handleToggleActive(item)}
+                          />
+                          <IconButton
+                            label={pick(`Rotate ${item.name}`, `Xoay ${item.name}`)}
+                            tooltip={pick("Rotate", "Xoay")}
+                            icon={RotateCw}
+                            disabled={isBusy || isDefaultKey(item)}
+                            onClick={() => setPendingAction({ kind: "rotate", item })}
+                          />
+                          <IconButton
+                            label={pick(`Revoke ${item.name}`, `Thu hồi ${item.name}`)}
+                            tooltip={pick("Revoke", "Thu hồi")}
+                            icon={Trash2}
+                            tone="danger"
+                            disabled={isBusy || isDefaultKey(item)}
+                            onClick={() => setPendingAction({ kind: "revoke", item })}
+                          />
+                        </div>
+                      )}
+                    </Cell>
+                  )}
+                </Row>
+              );
+            })}
+          </DataTable>
+        )}
+      </Panel>
 
-              <div>
-                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {pick("Key type", "Loại API Key")}
-                </label>
-                <div className="space-y-2">
+      <AnimatePresence>
+        {pendingAction?.kind === "rotate" && (
+          <ConfirmDialog
+            key="rotate"
+            icon={RotateCw}
+            title={pick(`Rotate "${pendingAction.item.name}"?`, `Xoay key "${pendingAction.item.name}"?`)}
+            body={pick(
+              "The current key stops working immediately. You get a new one, shown only once, to put in your app.",
+              "Key hiện tại ngừng hoạt động ngay. Bạn sẽ nhận key mới, chỉ hiện một lần, để thay vào ứng dụng."
+            )}
+            details={keyDetails(pendingAction.item)}
+            confirmLabel={pick("Rotate key", "Xoay key")}
+            busy={busyId === pendingAction.item.id}
+            onCancel={() => setPendingAction(null)}
+            onConfirm={() => void handleRotate(pendingAction.item)}
+          />
+        )}
+        {pendingAction?.kind === "revoke" && (
+          <ConfirmDialog
+            key="revoke"
+            danger
+            icon={Trash2}
+            title={pick(`Revoke "${pendingAction.item.name}"?`, `Thu hồi key "${pendingAction.item.name}"?`)}
+            body={pick(
+              "Every app using this key loses access immediately. This cannot be undone.",
+              "Mọi ứng dụng đang dùng key này mất quyền truy cập ngay. Không thể hoàn tác."
+            )}
+            details={keyDetails(pendingAction.item)}
+            confirmLabel={pick("Revoke key", "Thu hồi key")}
+            busy={busyId === pendingAction.item.id}
+            onCancel={() => setPendingAction(null)}
+            onConfirm={() => void handleRevoke(pendingAction.item)}
+          />
+        )}
+
+        {createOpen && (
+          <Dialog
+            key="create"
+            title={pick("Create API key", "Tạo API key")}
+            onClose={() => {
+              setCreateOpen(false);
+              setCreateError(null);
+            }}
+          >
+            <form onSubmit={handleCreateKey} className="space-y-5">
+              <Field
+                label={pick("Name", "Tên")}
+                hint={pick(
+                  "Name the app that will use it, for example “Search service”.",
+                  "Đặt theo ứng dụng sẽ dùng, ví dụ “Dịch vụ tìm kiếm”."
+                )}
+              >
+                {({ id, describedBy }) => (
+                  <input
+                    id={id}
+                    aria-describedby={describedBy}
+                    data-autofocus
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={80}
+                    value={keyName}
+                    onChange={(e) => setKeyName(e.target.value)}
+                    className="field"
+                  />
+                )}
+              </Field>
+
+              <fieldset>
+                <legend className="mb-1.5 text-sm font-medium">{pick("Type", "Loại")}</legend>
+                <div className="overflow-hidden border border-line">
                   {(["service", "sandbox", "readonly"] as ApiKeyType[]).map((t) => {
                     const locked = t === "service" && !isAdmin;
                     return (
                       <label
                         key={t}
-                        className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors ${
+                        className={`flex items-start gap-3 border-t border-line p-3 first:border-t-0 ${
                           locked
-                            ? "cursor-not-allowed border-slate-200 bg-slate-50 opacity-55 dark:border-white/[0.06] dark:bg-white/[0.02]"
+                            ? "cursor-not-allowed bg-sunken text-faint"
                             : keyType === t
-                              ? "border-slate-900 bg-slate-50 dark:border-[#3ECF8E] dark:bg-[#3ECF8E]/10"
-                              : "border-slate-200 hover:border-slate-300 dark:border-white/[0.1] dark:hover:border-white/[0.2]"
+                              ? "bg-accent-soft"
+                              : "cursor-pointer hover:bg-sunken"
                         }`}
                       >
                         <input
@@ -558,231 +567,158 @@ export function ApiKeysPage({ token, profile, onNotify }: ApiKeysPageProps) {
                           disabled={locked}
                           checked={keyType === t}
                           onChange={() => handleSelectType(t)}
-                          className="mt-1"
+                          className="mt-1 h-4 w-4 accent-accent"
                         />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                        <span className="text-sm">
+                          <span className="font-medium">
                             {keyTypeMeta[t].label}
-                            {locked && (
-                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/[0.1] dark:text-slate-300">
-                                {pick("Admin only", "Chỉ Admin")}
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                            {locked && ` (${pick("admins only", "chỉ Admin")})`}
+                          </span>
+                          <span className="mt-0.5 block text-[13px] leading-relaxed text-soft">
                             {keyTypeMeta[t].desc}
-                          </p>
-                        </div>
+                          </span>
+                        </span>
                       </label>
                     );
                   })}
                 </div>
-              </div>
+              </fieldset>
 
               {isAdmin && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {pick("Rate limit (req/min)", "Rate limit (req/phút)")}
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000}
-                      value={rateLimit}
-                      onChange={(e) => setRateLimit(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none dark:border-white/[0.14] dark:bg-[#11151E] dark:text-white dark:focus:border-[#3ECF8E]"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {pick("Daily quota (jobs/day)", "Quota tối đa (jobs/ngày)")}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={10000}
-                      value={dailyQuota}
-                      onChange={(e) => setDailyQuota(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none dark:border-white/[0.14] dark:bg-[#11151E] dark:text-white dark:focus:border-[#3ECF8E]"
-                    />
-                  </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label={pick("Requests per minute", "Request mỗi phút")}>
+                    {({ id }) => (
+                      <input
+                        id={id}
+                        type="number"
+                        min={1}
+                        max={1000}
+                        value={rateLimit}
+                        onChange={(e) => setRateLimit(Number(e.target.value))}
+                        className="field tabular-nums"
+                      />
+                    )}
+                  </Field>
+                  <Field label={pick("Jobs per day", "Job mỗi ngày")}>
+                    {({ id }) => (
+                      <input
+                        id={id}
+                        type="number"
+                        min={0}
+                        max={10000}
+                        value={dailyQuota}
+                        onChange={(e) => setDailyQuota(Number(e.target.value))}
+                        className="field tabular-nums"
+                      />
+                    )}
+                  </Field>
                 </div>
               )}
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {pick(
-                    "Expiration (days, leave empty for no expiry)",
-                    "Hạn sử dụng (số ngày, để trống = vô thời hạn)"
-                  )}
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={3650}
-                  value={expiresDays}
-                  onChange={(e) => setExpiresDays(e.target.value)}
-                  placeholder="90"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none dark:border-white/[0.14] dark:bg-[#11151E] dark:text-white dark:placeholder-slate-500 dark:focus:border-[#3ECF8E]"
-                />
-              </div>
+              <Field
+                label={pick("Expires after (days)", "Hết hạn sau (ngày)")}
+                hint={pick("Leave empty for no expiry.", "Để trống nếu không giới hạn thời gian.")}
+              >
+                {({ id, describedBy }) => (
+                  <input
+                    id={id}
+                    aria-describedby={describedBy}
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={expiresDays}
+                    onChange={(e) => setExpiresDays(e.target.value)}
+                    className="field tabular-nums"
+                  />
+                )}
+              </Field>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setCreateOpen(false)}
-                  className="cursor-pointer rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.12] dark:text-slate-200 dark:hover:bg-white/[0.06]"
+              <AnimatePresence>
+                {createError && <Notice tone="bad">{createError}</Notice>}
+              </AnimatePresence>
+
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  onClick={() => {
+                    setCreateOpen(false);
+                    setCreateError(null);
+                  }}
                 >
                   {pick("Cancel", "Hủy")}
-                </button>
-                <button
-                  type="submit"
-                  disabled={creating}
-                  className={`cursor-pointer rounded-lg px-4 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${theme.primaryButton}`}
-                >
-                  {creating
-                    ? pick("Creating...", "Đang khởi tạo...")
-                    : pick("Create API key", "Khởi tạo API Key")}
-                </button>
+                </Button>
+                <Button type="submit" variant="primary" busy={creating}>
+                  {pick("Create API key", "Tạo API key")}
+                </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </Dialog>
+        )}
 
-      {/* Confirm Rotate / Revoke Dialog */}
-      <ConfirmDialog
-        open={Boolean(pendingAction)}
-        tone={pendingAction?.type === "rotate" ? "warning" : "danger"}
-        title={
-          pendingAction?.type === "rotate"
-            ? pick("Rotate API key secret?", "Xoay (Rotate) mã bí mật API Key?")
-            : pick("Permanently revoke API key?", "Thu hồi vĩnh viễn API Key?")
-        }
-        description={
-          pendingAction?.type === "rotate"
-            ? pick(
-                "The previous secret will be invalidated immediately and replaced with a new one. Keep the same name, scopes, and quotas.",
-                "Mã bí mật cũ sẽ bị vô hiệu hóa ngay lập tức và thay bằng mã mới. Tên key, scopes và hạn mức vẫn được giữ nguyên."
-              )
-            : pick(
-                "This action cannot be undone. Any service or client currently using this key will immediately receive 401 Unauthorized.",
-                "Hành động này không thể hoàn tác. Mọi dịch vụ hoặc client đang dùng key này sẽ lập tức nhận lỗi 401 Unauthorized."
-              )
-        }
-        details={
-          pendingAction && (
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                  {pendingAction.item.name}
-                </div>
-                <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                  {pendingAction.item.key_prefix}••••••••
-                </div>
-              </div>
-              <span
-                className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium ${keyTypeMeta[pendingAction.item.key_type].badge}`}
-              >
-                {pendingAction.item.key_type}
-              </span>
-            </div>
-          )
-        }
-        confirmLabel={
-          pendingAction?.type === "rotate"
-            ? confirming
-              ? pick("Rotating...", "Đang xoay key...")
-              : pick("Rotate secret", "Xác nhận xoay key")
-            : confirming
-              ? pick("Revoking...", "Đang thu hồi...")
-              : pick("Revoke permanently", "Thu hồi vĩnh viễn")
-        }
-        cancelLabel={pick("Cancel", "Hủy")}
-        loading={confirming}
-        onConfirm={handleConfirmPendingAction}
-        onCancel={() => {
-          if (!confirming) setPendingAction(null);
-        }}
-      />
-
-      {/* Show-Once Secret Reveal Modal */}
-      {revealedSecret && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.1] dark:bg-[#161B26]">
-            <div className="flex items-start gap-3">
-              <div className="rounded-xl bg-amber-100 p-2.5 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                  {revealedSecret.title}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                  {pick(
-                    `Copy and store "${revealedSecret.keyName}" now. Only the SHA-256 hash is stored in the database, so this secret cannot be viewed again after closing.`,
-                    `Hãy sao chép và lưu trữ key "${revealedSecret.keyName}" ngay bây giờ. Vì chỉ lưu hash SHA-256 trên DB, bạn không thể xem lại chuỗi bí mật này sau khi đóng cửa sổ.`
-                  )}
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-950 p-3 dark:border-white/[0.1]">
-              <code className="flex-1 overflow-x-auto font-mono text-xs text-emerald-300">
-                {revealedSecret.rawKey}
-              </code>
-              <button
-                type="button"
-                onClick={() => copyText(revealedSecret.rawKey, "key")}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-700"
-              >
-                {copiedKey ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
+        {revealedSecret && (
+          <Dialog
+            key="secret"
+            title={revealedSecret.title}
+            onClose={closeSecret}
+            // The first click outside only warns; a stray second one must not lose the key.
+            dismissOnBackdrop={!closeWarning}
+            className="max-w-2xl"
+          >
+            <div className="space-y-5">
+              <p className="text-sm leading-relaxed text-soft">
+                {pick(
+                  `Copy the key "${revealedSecret.keyName}" now and store it somewhere safe. It is shown only once.`,
+                  `Hãy chép key "${revealedSecret.keyName}" ngay và lưu ở nơi an toàn. Key chỉ hiện một lần.`
                 )}
-                {copiedKey ? pick("Copied", "Đã chép") : "Copy"}
-              </button>
-            </div>
+              </p>
 
-            <div className="mt-4">
-              <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
-                <span>{pick("Quick cURL example", "Ví dụ gọi nhanh bằng cURL")}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    copyText(
-                      `curl -X POST "${API_BASE_URL}/api/v1/docs/analyze" \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${revealedSecret.rawKey}" \\\n  -d '{"repo_url":"https://github.com/octocat/Hello-World","branch":"master","commit_sha":null,"changed_files":[]}'`,
-                      "curl"
-                    )
-                  }
-                  className="inline-flex cursor-pointer items-center gap-1 text-slate-700 hover:underline dark:text-slate-300"
-                >
-                  {copiedCurl ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  {copiedCurl ? pick("Copied cURL", "Đã chép cURL") : pick("Copy cURL", "Chép cURL")}
-                </button>
+              <div className="flex items-center gap-3 border border-line bg-code py-2 pr-2 pl-4 text-code-ink">
+                <code className="min-w-0 flex-1 font-mono text-[13px] break-all">
+                  {secretShown
+                    ? revealedSecret.rawKey
+                    : // Same length as the key, so showing it does not move anything.
+                      revealedSecret.rawKey.slice(0, 11) + "•".repeat(revealedSecret.rawKey.length - 11)}
+                </code>
+                <div className="flex shrink-0">
+                  <button
+                    type="button"
+                    aria-label={secretShown ? pick("Hide key", "Ẩn key") : pick("Show key", "Hiện key")}
+                    title={secretShown ? pick("Hide key", "Ẩn key") : pick("Show key", "Hiện key")}
+                    onClick={() => setSecretShown((shown) => !shown)}
+                    className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md hover:bg-white/10"
+                  >
+                    {secretShown ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                  <CopyButton
+                    iconOnly
+                    text={revealedSecret.rawKey}
+                    label={pick("Copy key", "Chép key")}
+                    onCopied={() => {
+                      setRevealedSecret(null);
+                      onNotify(pick("Key copied.", "Đã chép key."));
+                    }}
+                    className="cursor-pointer hover:bg-white/10"
+                  />
+                </div>
               </div>
-              <pre className="overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-xs leading-relaxed text-slate-200 dark:bg-[#0B0E14]">
-{`curl -X POST "${API_BASE_URL}/api/v1/docs/analyze" \\
-  -H "Content-Type: application/json" \\
-  -H "X-API-Key: ${revealedSecret.rawKey}" \\
-  -d '{"repo_url":"https://github.com/octocat/Hello-World","branch":"master","commit_sha":null,"changed_files":[]}'`}
-              </pre>
-            </div>
 
-            <div className="mt-5 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setRevealedSecret(null)}
-                className="cursor-pointer rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
-              >
-                {pick("I saved this key, close", "Tôi đã lưu lại, đóng cửa sổ")}
-              </button>
+              <AnimatePresence>
+                {closeWarning && (
+                  <Notice tone="warn" title={pick("You have not copied the key", "Bạn chưa chép key")}>
+                    {pick(
+                      "Once closed, it cannot be shown again. Close again to continue anyway.",
+                      "Sau khi đóng sẽ không xem lại được. Bấm đóng lần nữa nếu vẫn muốn tiếp tục."
+                    )}
+                  </Notice>
+                )}
+              </AnimatePresence>
             </div>
-          </div>
-        </div>
-      )}
+          </Dialog>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

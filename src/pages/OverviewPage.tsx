@@ -1,374 +1,533 @@
+import { Play } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Activity,
-  CheckCircle2,
-  Cpu,
-  KeyRound,
-  RefreshCw,
-  ShieldAlert,
-  Sparkles,
-} from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { portalApi } from "../lib/api";
-import { useLanguage } from "../lib/i18n";
-import { getRoleTheme } from "../lib/roleTheme";
-import type { PortalJobItem, PortalProfile, PortalUsageOverview } from "../types";
+  Button,
+  EmptyState,
+  JobStatusBadge,
+  ListRow,
+  Notice,
+  PageHeader,
+  Panel,
+  Placeholder,
+  ProgressBar,
+  RefreshButton,
+  Segmented,
+} from "@/components/portal-kit";
+import { portalApi } from "@/lib/api";
+import { describeError, describeJobError } from "@/lib/errors";
+import { useLanguage } from "@/lib/i18n";
+import { timeAgo, withProgress } from "@/lib/jobs";
+import { useJobEvents, useJobsRefresh } from "@/lib/live";
+import { CountUp } from "@/lib/motion";
+import { getRoleCopy } from "@/lib/roleTheme";
+import type { PortalJobItem, PortalProfile, PortalUsageOverview } from "@/types";
 
 interface OverviewPageProps {
   token: string;
   profile: PortalProfile;
+  onOpenJob: (jobId: string) => void;
   onNavigateToJobs: () => void;
   onNavigateToKeys: () => void;
+  onNavigateToPlayground: () => void;
 }
 
-function formatNumber(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
+const DAY_MS = 86_400_000;
+const CHART_HEIGHT = 160;
+/** Bar heights drawn while the chart loads; they stand for nothing. */
+const PLACEHOLDER_BARS = [56, 96, 72, 128, 88, 112, 64];
+
+function shortDate(isoDate: string): string {
+  const [, month, day] = isoDate.split("-");
+  return month && day ? `${day}/${month}` : isoDate;
 }
 
-function formatShortDate(isoDate: string): string {
-  const parts = isoDate.split("-");
-  if (parts.length !== 3) return isoDate;
-  return `${parts[2]}/${parts[1]}`;
+function repoName(url: string): string {
+  return url.replace(/^https?:\/\/github\.com\//i, "");
 }
 
 export function OverviewPage({
   token,
   profile,
+  onOpenJob,
   onNavigateToJobs,
   onNavigateToKeys,
+  onNavigateToPlayground,
 }: OverviewPageProps) {
   const { lang, dateLocale, pick } = useLanguage();
-  const canViewAll = profile.role === "admin";
-  const theme = getRoleTheme(profile.role, lang);
-  const [scope, setScope] = useState<"mine" | "all">(canViewAll ? "all" : "mine");
+  const isAdmin = profile.role === "admin";
+  const [scope, setScope] = useState<"mine" | "all">(isAdmin ? "all" : "mine");
   const [overview, setOverview] = useState<PortalUsageOverview | null>(null);
-  const [recentJobs, setRecentJobs] = useState<PortalJobItem[]>([]);
+  const [jobs, setJobs] = useState<PortalJobItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [ovRes, jobsRes] = await Promise.all([
-        portalApi.getOverview(token, scope),
-        portalApi.listJobs(token, { scope, limit: 6 }),
-      ]);
-      setOverview(ovRes.overview);
-      setRecentJobs(jobsRes.jobs);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : pick("Failed to load overview metrics.", "Không thể tải dữ liệu tổng quan.")
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [token, scope, pick]);
+  /** Only the newest request may update the page; an older one can answer later. */
+  const requestRef = useRef(0);
+
+  const loadData = useCallback(
+    async (silent = false) => {
+      const requestId = ++requestRef.current;
+      if (!silent) setLoading(true);
+      try {
+        const [ovRes, jobsRes] = await Promise.all([
+          portalApi.getOverview(token, scope),
+          portalApi.listJobs(token, { scope, limit: 50 }),
+        ]);
+        if (requestId !== requestRef.current) return;
+        setOverview(ovRes.overview);
+        setJobs(jobsRes.jobs);
+        setError(null);
+      } catch (err) {
+        if (!silent && requestId === requestRef.current) {
+          setError(
+            describeError(
+              err,
+              pick,
+              pick("Failed to load the overview.", "Không tải được dữ liệu tổng quan.")
+            )
+          );
+        }
+      } finally {
+        // A background refresh may have replaced the request that showed the loader.
+        if (requestId === requestRef.current) setLoading(false);
+      }
+    },
+    [token, scope, pick]
+  );
 
   useEffect(() => {
     void loadData();
   }, [loadData]);
 
-  const maxDailyJobs = Math.max(
-    1,
-    ...(overview?.daily_trend.map((d) => d.total) ?? [1])
-  );
+  const running = jobs.filter((j) => j.status === "processing");
+  const hasRunning = running.length > 0;
 
-  const successRate =
-    overview && overview.done_jobs + overview.failed_jobs > 0
-      ? Math.round((overview.done_jobs / (overview.done_jobs + overview.failed_jobs)) * 100)
-      : 100;
+  const reload = useCallback(() => void loadData(true), [loadData]);
+  useJobsRefresh(reload, hasRunning);
+  useJobEvents(({ job_id, progress }) => {
+    if (progress) setJobs((prev) => withProgress(prev, job_id, progress));
+  });
+
+  const recentFailed = jobs
+    .filter(
+      (j) => j.status === "failed" && Date.now() - new Date(j.created_at).getTime() < 7 * DAY_MS
+    )
+    .slice(0, 3);
+  const needsAttention = [...running.slice(0, 4), ...recentFailed];
+
+  const finished = overview ? overview.done_jobs + overview.failed_jobs : 0;
+  const number = (n: number) => n.toLocaleString(dateLocale);
+  const compact = (n: number) =>
+    new Intl.NumberFormat(dateLocale, { notation: "compact", maximumFractionDigits: 1 }).format(n);
+  const trend = overview?.daily_trend ?? [];
+  const maxDaily = Math.max(1, ...trend.map((d) => d.total));
+  const hasTrend = trend.some((d) => d.total > 0);
+
+  /** On every load, not just the first, figures give way to placeholders. */
+  const shown = loading ? null : overview;
+  const stats = [
+    {
+      label: pick("Jobs finished successfully", "Job hoàn tất thành công"),
+      value:
+        shown && finished > 0 ? (
+          <>
+            <CountUp value={shown.done_jobs} format={number} /> / {number(finished)}
+          </>
+        ) : (
+          "–"
+        ),
+    },
+    {
+      label: pick("Jobs started today", "Job chạy hôm nay"),
+      value: <CountUp value={shown?.daily_jobs_today ?? 0} format={number} />,
+    },
+    {
+      label: pick("AI tokens used", "Token AI đã dùng"),
+      value: <CountUp value={shown?.total_tokens ?? 0} format={compact} />,
+    },
+    {
+      label: pick("Diagrams that render correctly", "Sơ đồ hiển thị đúng"),
+      value:
+        shown && shown.done_jobs > 0
+          ? `${shown.avg_mermaid_valid_rate.toLocaleString(dateLocale, { maximumFractionDigits: 1 })}%`
+          : "–",
+    },
+    {
+      label: pick("Names not found in the code", "Tên không có trong code"),
+      value:
+        shown && shown.done_jobs > 0
+          ? `${shown.avg_hallucination_rate.toLocaleString(dateLocale, { maximumFractionDigits: 2 })}%`
+          : "–",
+    },
+  ];
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {profile.role === "admin"
-              ? pick("System overview", "Tổng quan toàn hệ thống")
-              : profile.role === "developer"
-                ? pick("Developer overview", "Tổng quan không gian Developer")
-                : pick("Account overview", "Tổng quan tài khoản")}
-          </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{theme.shortDesc}</p>
-        </div>
+      <PageHeader
+        title={pick("Overview", "Tổng quan")}
+        description={getRoleCopy(profile.role, lang).shortDesc}
+        actions={
+          <>
+            {isAdmin && (
+              <Segmented
+                label={pick("Data shown", "Phạm vi dữ liệu")}
+                value={scope}
+                onChange={setScope}
+                options={[
+                  { id: "all", label: pick("Everyone", "Tất cả") },
+                  { id: "mine", label: pick("Mine", "Của tôi") },
+                ]}
+              />
+            )}
+            <RefreshButton loading={loading} onClick={() => void loadData()} />
+          </>
+        }
+      />
 
-        <div className="flex items-center gap-2">
-          {canViewAll && (
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium shadow-2xs dark:border-white/[0.1] dark:bg-[#161B26]">
-              <button
-                type="button"
-                onClick={() => setScope("all")}
-                className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
-                  scope === "all"
-                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                }`}
-              >
-                {pick("Workspace", "Toàn hệ thống")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setScope("mine")}
-                className={`cursor-pointer rounded-md px-3 py-1.5 transition-colors ${
-                  scope === "mine"
-                    ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                }`}
-              >
-                {pick("Mine", "Của tôi")}
-              </button>
+      <AnimatePresence>{error && <Notice tone="bad">{error}</Notice>}</AnimatePresence>
+
+      {loading ? (
+        <Panel>
+          <p role="status" className="sr-only">
+            {pick("Loading overview...", "Đang tải tổng quan...")}
+          </p>
+          <div className="flex h-12 items-end px-5 pb-1">
+            <Placeholder className="h-5 w-64 max-w-full" />
+          </div>
+          {/* A refresh keeps the number of rows on screen; the first load cannot know it yet. */}
+          {needsAttention.length > 0 ? (
+            <div className="mt-3">
+              {needsAttention.map((job) => (
+                <div
+                  key={job.job_id}
+                  className="grid h-[4.8rem] items-center gap-x-6 border-t border-line px-5 first:border-t-0 sm:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1.2fr)]"
+                >
+                  <Placeholder className="h-6 w-24" />
+                  <Placeholder className="h-4 w-40 max-w-full" />
+                  <Placeholder className="h-4 w-full max-sm:hidden" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex h-16 items-center px-5 pb-5">
+              <Placeholder className="h-4 w-96 max-w-full" />
             </div>
           )}
+        </Panel>
+      ) : !overview ? null : jobs.length === 0 ? (
+        <Panel>
+          <EmptyState
+            title={pick("No analysis jobs yet", "Chưa có job phân tích nào")}
+            body={
+              profile.role === "viewer"
+                ? pick(
+                    "Your account can only view data. Ask an admin for Developer access to create a key and run your first job.",
+                    "Tài khoản của bạn chỉ xem được dữ liệu. Hãy nhờ Admin nâng quyền Developer để tạo key và chạy job đầu tiên."
+                  )
+                : pick(
+                    "Create an API key, then point the Playground at a GitHub repository to generate its documentation.",
+                    "Tạo một API key, rồi dùng Playground để sinh tài liệu cho một repository GitHub."
+                  )
+            }
+            action={
+              profile.role !== "viewer" && (
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button variant="primary" onClick={onNavigateToKeys}>
+                    {pick("Create an API key", "Tạo API key")}
+                  </Button>
+                  <Button onClick={onNavigateToPlayground}>
+                    {pick("Open Playground", "Mở Playground")}
+                  </Button>
+                </div>
+              )
+            }
+          />
+        </Panel>
+      ) : (
+        <Panel>
+          <h2 className="px-5 pt-5 text-lg font-semibold">
+            {needsAttention.length > 0
+              ? pick("Running and recently failed", "Đang chạy và vừa lỗi")
+              : pick("Nothing needs your attention", "Không có gì cần xử lý")}
+          </h2>
+          {needsAttention.length > 0 ? (
+            <ul className="mt-3">
+              <AnimatePresence>
+                {needsAttention.map((job, i) => (
+                  <ListRow
+                    key={job.job_id}
+                    index={i}
+                    className={`border-t border-line first:border-t-0 ${job.status === "processing" ? "job-running" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenJob(job.job_id)}
+                      className="grid w-full gap-x-6 gap-y-2 px-5 py-4 text-left transition-colors duration-150 hover:bg-sunken focus-visible:-outline-offset-2 sm:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1.2fr)] sm:items-center"
+                    >
+                      <JobStatusBadge status={job.status} />
+                      <span className="min-w-0">
+                        <span className="block truncate font-medium">{repoName(job.repo_url)}</span>
+                        <span
+                          className="block truncate text-[13px] text-faint"
+                          title={new Date(job.created_at).toLocaleString(dateLocale)}
+                        >
+                          <time dateTime={job.created_at}>{timeAgo(job.created_at, dateLocale)}</time>
+                          <span className="font-mono">
+                            {" · "}
+                            {job.branch}
+                            {job.commit_sha && ` · ${job.commit_sha.slice(0, 8)}`}
+                          </span>
+                        </span>
+                      </span>
+                      {job.status === "processing" ? (
+                        <span className="block min-w-0">
+                          <span className="mb-1.5 flex justify-between gap-3 text-[13px] text-soft">
+                            <span className="truncate">
+                              {job.progress?.message ?? pick("Waiting to start", "Đang chờ chạy")}
+                            </span>
+                            <span className="font-mono tabular-nums">{job.progress?.percent ?? 0}%</span>
+                          </span>
+                          <ProgressBar
+                            percent={job.progress?.percent ?? 0}
+                            label={pick("Job progress", "Tiến độ job")}
+                          />
+                        </span>
+                      ) : (
+                        <span className="line-clamp-2 text-sm text-soft">
+                          {job.error
+                            ? describeJobError(job.error, pick)
+                            : pick("Open the job to see its log.", "Mở job để xem log.")}
+                        </span>
+                      )}
+                    </button>
+                  </ListRow>
+                ))}
+              </AnimatePresence>
+            </ul>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 pt-1 pb-5">
+              <p className="text-sm text-soft">
+                {pick(
+                  "No job is running and none failed in the last 7 days.",
+                  "Không có job nào đang chạy và không có lỗi trong 7 ngày qua."
+                )}
+              </p>
+              {profile.role !== "viewer" && (
+                <Button variant="primary" icon={Play} onClick={onNavigateToPlayground}>
+                  {pick("Run a new job", "Chạy job mới")}
+                </Button>
+              )}
+            </div>
+          )}
+        </Panel>
+      )}
 
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            disabled={loading}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-white/[0.1] dark:bg-[#161B26] dark:text-slate-200 dark:hover:bg-[#1E2534]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            {pick("Refresh", "Làm mới")}
-          </button>
-        </div>
-      </div>
+      {(loading || overview) && (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+          <Panel className="p-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <h2 className="text-lg font-semibold">
+                {pick("Jobs in the last 7 days", "Job trong 7 ngày qua")}
+              </h2>
+              <div className="flex gap-4 text-[13px] text-soft" aria-hidden="true">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-3 w-3 bg-accent" />
+                  {pick("Completed", "Hoàn tất")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="bar-failed h-3 w-3" />
+                  {pick("Failed", "Thất bại")}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-3 w-3 bg-line-strong/50" />
+                  {pick("Running", "Đang chạy")}
+                </span>
+              </div>
+            </div>
 
-      {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
-          {error}
+            {!shown ? (
+              <div className="mt-6 flex items-end gap-2 sm:gap-4" aria-hidden="true">
+                {PLACEHOLDER_BARS.map((height, i) => (
+                  <div key={i} className="flex min-w-0 flex-1 flex-col items-center">
+                    {/* As tall as the tallest real bar and its number, so the panel keeps its height. */}
+                    <div
+                      className="flex w-full max-w-12 flex-col justify-end"
+                      style={{ height: CHART_HEIGHT + 24 }}
+                    >
+                      <div className="flex" style={{ height }}>
+                        <Placeholder className="w-full" />
+                      </div>
+                    </div>
+                    <span className="flex h-[25px] w-full items-end justify-center border-t border-line-strong">
+                      <Placeholder className="h-3 w-9" />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : hasTrend ? (
+              <>
+                <div className="mt-6 flex items-end gap-2 sm:gap-4" aria-hidden="true">
+                  {trend.map((day, dayIndex) => {
+                    const px = (n: number) => Math.round((n / maxDaily) * CHART_HEIGHT);
+                    const active = Math.max(0, day.total - day.done - day.failed);
+                    return (
+                      <div
+                        key={day.date}
+                        className="flex min-w-0 flex-1 flex-col items-center"
+                        title={`${shortDate(day.date)}: ${day.total} jobs, ${number(day.tokens)} tokens`}
+                      >
+                        <span className="mb-1 font-mono text-[13px] font-medium tabular-nums">
+                          {day.total || ""}
+                        </span>
+                        <motion.div
+                          className="flex w-full max-w-12 origin-bottom flex-col gap-0.5"
+                          initial={{ scaleY: 0 }}
+                          animate={{ scaleY: 1 }}
+                          transition={{ duration: 0.6, delay: 0.2 + dayIndex * 0.06 }}
+                        >
+                          {active > 0 && (
+                            <div className="bg-line-strong/50" style={{ height: px(active) }} />
+                          )}
+                          {day.failed > 0 && (
+                            <div className="bar-failed" style={{ height: px(day.failed) }} />
+                          )}
+                          {day.done > 0 && (
+                            <div className="bg-accent" style={{ height: px(day.done) }} />
+                          )}
+                        </motion.div>
+                        <span className="w-full border-t border-line-strong pt-2 text-center font-mono text-xs text-faint tabular-nums">
+                          {shortDate(day.date)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {/* Safari shows the caption of a table that is itself sr-only, so hide a wrapper. */}
+                <div className="sr-only">
+                  <table>
+                    <caption>{pick("Jobs per day", "Số job theo ngày")}</caption>
+                    <thead>
+                      <tr>
+                        <th>{pick("Date", "Ngày")}</th>
+                        <th>{pick("Completed", "Hoàn tất")}</th>
+                        <th>{pick("Failed", "Thất bại")}</th>
+                        <th>Tokens</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {trend.map((day) => (
+                        <tr key={day.date}>
+                          <td>{day.date}</td>
+                          <td>{day.done}</td>
+                          <td>{day.failed}</td>
+                          <td>{day.tokens}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : (
+              <p className="py-16 text-center text-sm text-soft">
+                {pick("No jobs ran in the last 7 days.", "Không có job nào chạy trong 7 ngày qua.")}
+              </p>
+            )}
+          </Panel>
+
+          <Panel className="p-5">
+            <h2 className="text-lg font-semibold">{pick("Usage and quality", "Mức dùng và chất lượng")}</h2>
+            <dl className="mt-3">
+              {stats.map((s) => (
+                <div
+                  key={s.label}
+                  className={`flex justify-between gap-4 border-t border-line py-3 first:border-t-0 ${shown ? "items-baseline" : "items-center"}`}
+                >
+                  <dt className="text-sm text-soft">{s.label}</dt>
+                  <dd className="font-mono font-medium whitespace-nowrap tabular-nums">
+                    {shown ? (
+                      s.value
+                    ) : (
+                      <span className="flex h-6 items-center">
+                        <Placeholder className="h-4 w-14" />
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              ))}
+              <div className="flex items-center justify-between gap-4 border-t border-line pt-3">
+                <dt className="text-sm text-soft">
+                  {pick("Active API keys", "API key đang hoạt động")}
+                </dt>
+                <dd className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={onNavigateToKeys}
+                    className="min-h-9 rounded text-sm font-medium whitespace-nowrap text-accent hover:underline"
+                  >
+                    {pick("View keys", "Xem key")}
+                  </button>
+                  <span className="font-mono font-medium tabular-nums">
+                    {shown ? number(shown.active_api_keys) : <Placeholder className="h-4 w-6" />}
+                  </span>
+                </dd>
+              </div>
+            </dl>
+          </Panel>
         </div>
       )}
 
-      {/* KPI Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {pick("Total jobs", "Tổng số jobs")}
-            </span>
-            <div className={`rounded-lg p-2 ${theme.iconAccentBox}`}>
-              <Activity className="h-4 w-4" />
-            </div>
+      {(loading || jobs.length > 0) && (
+        <Panel>
+          <div className="flex items-center justify-between gap-4 px-5 pt-4 pb-2">
+            <h2 className="text-lg font-semibold">{pick("Recent jobs", "Job gần đây")}</h2>
+            <Button variant="ghost" size="sm" onClick={onNavigateToJobs}>
+              {pick("View all jobs", "Xem tất cả job")}
+            </Button>
           </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
-              {overview ? overview.total_jobs : "-"}
-            </span>
-            {overview && (
-              <span className="text-xs font-medium text-emerald-600 tabular-nums dark:text-[#3ECF8E]">
-                {overview.daily_jobs_today} {pick("today", "hôm nay")}
-              </span>
-            )}
-          </div>
-          <div className="mt-2 flex items-center gap-3 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            <span>{pick("Done", "Xong")}: {overview?.done_jobs ?? 0}</span>
-            <span>{pick("Running", "Chạy")}: {overview?.processing_jobs ?? 0}</span>
-            <span>{pick("Failed", "Lỗi")}: {overview?.failed_jobs ?? 0}</span>
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {pick("Active API keys", "API Keys đang hoạt động")}
-            </span>
-            <div className="rounded-lg bg-indigo-50 p-2 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
-              <KeyRound className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between">
-            <span className="text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
-              {overview ? overview.active_api_keys : "-"}
-            </span>
-            <button
-              type="button"
-              onClick={onNavigateToKeys}
-              className="cursor-pointer text-xs font-medium text-slate-700 hover:text-slate-950 hover:underline dark:text-slate-300 dark:hover:text-white"
-            >
-              {pick("Manage", "Quản lý")}
-            </button>
-          </div>
-          <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-            {pick("Stored as one-way SHA-256 hashes", "Lưu trữ một chiều bằng SHA-256 hash")}
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {pick("LLM tokens used", "Tổng token LLM")}
-            </span>
-            <div className="rounded-lg bg-emerald-50 p-2 text-emerald-600 dark:bg-emerald-500/15 dark:text-[#3ECF8E]">
-              <Cpu className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
-              {overview ? formatNumber(overview.total_tokens) : "-"}
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">tokens</span>
-          </div>
-          <p className="mt-2 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            {pick("Completion rate", "Tỉ lệ hoàn tất")}: {successRate}%
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              {pick("AI Harness quality", "Chất lượng AI Harness")}
-            </span>
-            <div className="rounded-lg bg-amber-50 p-2 text-amber-600 dark:bg-amber-500/15 dark:text-amber-300">
-              <Sparkles className="h-4 w-4" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
-              {overview ? `${overview.avg_mermaid_valid_rate.toFixed(1)}%` : "-"}
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">
-              {pick("valid Mermaid", "Mermaid hợp lệ")}
-            </span>
-          </div>
-          <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            <ShieldAlert className="h-3.5 w-3.5 text-emerald-600 dark:text-[#3ECF8E]" />
-            <span>{pick("Avg hallucination", "Hallucination TB")}:</span>
-            <strong className="text-slate-700 dark:text-slate-200">
-              {overview ? `${overview.avg_hallucination_rate.toFixed(2)}%` : "-"}
-            </strong>
-          </div>
-        </div>
-      </div>
-
-      {/* 7-Day Trend + Recent Jobs */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-3 dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="mb-4">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              {pick("7-day activity", "Lưu lượng 7 ngày gần nhất")}
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {pick(
-                "Daily analysis volume (completed vs failed) and token usage",
-                "Số lượng job phân tích (hoàn tất so với lỗi) và lượng token theo ngày"
-              )}
-            </p>
-          </div>
-
-          {overview && overview.daily_trend.length > 0 ? (
-            <div className="mt-6 flex h-52 items-end gap-3 px-2">
-              {overview.daily_trend.map((day) => {
-                const totalHeight = Math.max(6, Math.round((day.total / maxDailyJobs) * 140));
-                const doneRatio = day.total > 0 ? day.done / day.total : 0;
-                const doneHeight = Math.round(totalHeight * doneRatio);
-                const failedHeight = Math.max(
-                  day.failed > 0 ? 4 : 0,
-                  Math.round(totalHeight * (day.total > 0 ? day.failed / day.total : 0))
-                );
-                return (
-                  <div key={day.date} className="flex flex-1 flex-col items-center gap-2">
-                    <div className="text-xs font-medium text-slate-600 tabular-nums dark:text-slate-300">
-                      {day.total > 0 ? day.total : ""}
-                    </div>
-                    <div
-                      className="flex w-full max-w-10 flex-col justify-end overflow-hidden rounded-t-md bg-slate-100 dark:bg-white/[0.06]"
-                      style={{ height: "144px" }}
-                      title={`${day.date}: ${day.done} done, ${day.failed} failed, ${formatNumber(day.tokens)} tokens`}
-                    >
-                      {day.total > 0 && (
-                        <div className="flex w-full flex-col justify-end">
-                          {failedHeight > 0 && (
-                            <div
-                              className="w-full bg-rose-400 transition-[height] duration-300 dark:bg-rose-500"
-                              style={{ height: `${failedHeight}px` }}
-                            />
-                          )}
-                          <div
-                            className={`w-full transition-[height] duration-300 ${theme.chartBarColor}`}
-                            style={{ height: `${Math.max(4, doneHeight)}px` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                    <div className="text-center tabular-nums">
-                      <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                        {formatShortDate(day.date)}
-                      </div>
-                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                        {day.tokens > 0 ? formatNumber(day.tokens) : "0"}
-                      </div>
-                    </div>
+          {loading && (
+            <div aria-hidden="true">
+              {PLACEHOLDER_BARS.slice(0, 6).map((_, i) => (
+                <div
+                  key={i}
+                  className="flex h-16 items-center justify-between gap-4 border-t border-line px-5"
+                >
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <Placeholder className="h-4 w-56 max-w-full" />
+                    <Placeholder className="h-3 w-40 max-w-full" />
                   </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="flex h-52 items-center justify-center text-sm text-slate-400 dark:text-slate-500">
-              {loading
-                ? pick("Loading chart...", "Đang tải biểu đồ...")
-                : pick("No runs in the last 7 days.", "Chưa có dữ liệu 7 ngày gần nhất.")}
+                  <Placeholder className="h-6 w-24" />
+                </div>
+              ))}
             </div>
           )}
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-2 dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              {pick("Recent jobs", "Jobs gần đây")}
-            </h2>
-            <button
-              type="button"
-              onClick={onNavigateToJobs}
-              className="cursor-pointer text-xs font-medium text-slate-700 hover:text-slate-950 hover:underline dark:text-slate-300 dark:hover:text-white"
-            >
-              {pick("View all", "Xem tất cả")}
-            </button>
-          </div>
-
-          {recentJobs.length === 0 ? (
-            <div className="flex h-48 items-center justify-center text-sm text-slate-400 dark:text-slate-500">
-              {loading
-                ? pick("Loading...", "Đang tải...")
-                : pick("No analysis jobs yet.", "Chưa có job phân tích nào.")}
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-white/[0.07]">
-              {recentJobs.map((job) => {
-                const repoShort = job.repo_url.replace(/^https?:\/\/github\.com\//i, "");
-                return (
-                  <div key={job.job_id} className="flex items-center justify-between gap-3 py-2.5">
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-slate-800 dark:text-slate-100">
-                        {repoShort}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+          <ul hidden={loading}>
+            <AnimatePresence>
+              {jobs.slice(0, 6).map((job, i) => (
+                <ListRow key={job.job_id} index={i} className="border-t border-line">
+                  <button
+                    type="button"
+                    onClick={() => onOpenJob(job.job_id)}
+                    className="flex w-full items-center justify-between gap-4 px-5 py-3 text-left transition-colors duration-150 hover:bg-sunken focus-visible:-outline-offset-2"
+                  >
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">
+                        {repoName(job.repo_url)}
+                      </span>
+                      <span className="block truncate text-[13px] text-faint">
                         <span className="font-mono">{job.branch}</span>
-                        <span>/</span>
-                        <span>{new Date(job.created_at).toLocaleString(dateLocale)}</span>
-                      </div>
-                    </div>
-                    <span
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium ${
-                        job.status === "done"
-                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                          : job.status === "processing"
-                            ? "bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300"
-                            : "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
-                      }`}
-                    >
-                      {job.status === "done" && <CheckCircle2 className="h-3 w-3" />}
-                      {job.status}
+                        {", "}
+                        {new Date(job.created_at).toLocaleString(dateLocale)}
+                      </span>
                     </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
+                    <JobStatusBadge status={job.status} />
+                  </button>
+                </ListRow>
+              ))}
+            </AnimatePresence>
+          </ul>
+        </Panel>
+      )}
     </div>
   );
 }

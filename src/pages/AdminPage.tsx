@@ -1,8 +1,28 @@
-import { RefreshCw, ScrollText, ShieldCheck, Users } from "lucide-react";
+import { CheckCircle2, Lock } from "lucide-react";
+import { AnimatePresence } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
-import { portalApi } from "../lib/api";
-import { useLanguage } from "../lib/i18n";
-import type { PortalAuditLog, PortalProfile, PortalUserRole } from "../types";
+import { AuditLogTable } from "@/components/AuditLogTable";
+import {
+  Badge,
+  Button,
+  Cell,
+  ConfirmDialog,
+  DataTable,
+  EmptyState,
+  Loading,
+  PageHeader,
+  Panel,
+  RefreshButton,
+  Row,
+  Segmented,
+  TABLE_PAGE,
+  TABLE_PANEL,
+} from "@/components/portal-kit";
+import { portalApi } from "@/lib/api";
+import { describeError } from "@/lib/errors";
+import { useLanguage } from "@/lib/i18n";
+import { getRoleCopy } from "@/lib/roleTheme";
+import type { PortalAuditLog, PortalProfile, PortalUserRole } from "@/types";
 
 interface AdminPageProps {
   token: string;
@@ -11,7 +31,7 @@ interface AdminPageProps {
 }
 
 export function AdminPage({ token, profile, onNotify }: AdminPageProps) {
-  const { dateLocale, pick } = useLanguage();
+  const { lang, dateLocale, pick } = useLanguage();
   const isAdmin = profile.role === "admin";
   const [subTab, setSubTab] = useState<"users" | "audit">(isAdmin ? "users" : "audit");
   const [users, setUsers] = useState<PortalProfile[]>([]);
@@ -19,8 +39,11 @@ export function AdminPage({ token, profile, onNotify }: AdminPageProps) {
   const [loading, setLoading] = useState(true);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const [lockTarget, setLockTarget] = useState<PortalProfile | null>(null);
+
+  const loadData = useCallback(async (silent = false) => {
+    // After an action the row itself shows it is busy, so the list stays on screen.
+    if (!silent) setLoading(true);
     try {
       const tasks: Promise<void>[] = [];
       if (isAdmin) {
@@ -38,9 +61,7 @@ export function AdminPage({ token, profile, onNotify }: AdminPageProps) {
       await Promise.all(tasks);
     } catch (err) {
       onNotify(
-        err instanceof Error
-          ? err.message
-          : pick("Failed to load governance data.", "Không tải được dữ liệu quản trị."),
+        describeError(err, pick, pick("Failed to load governance data.", "Không tải được dữ liệu quản trị.")),
         "error"
       );
     } finally {
@@ -62,10 +83,10 @@ export function AdminPage({ token, profile, onNotify }: AdminPageProps) {
           `Đã đổi vai trò của ${target.email} sang ${role}.`
         )
       );
-      await loadData();
+      await loadData(true);
     } catch (err) {
       onNotify(
-        err instanceof Error ? err.message : pick("Role update failed.", "Đổi vai trò thất bại."),
+        describeError(err, pick, pick("Role update failed.", "Đổi vai trò thất bại.")),
         "error"
       );
     } finally {
@@ -77,17 +98,16 @@ export function AdminPage({ token, profile, onNotify }: AdminPageProps) {
     setBusyUserId(target.user_id);
     try {
       await portalApi.updateUser(token, target.user_id, { is_active: !target.is_active });
+      setLockTarget(null);
       onNotify(
         target.is_active
           ? pick(`Locked account ${target.email}.`, `Đã khóa tài khoản ${target.email}.`)
           : pick(`Unlocked account ${target.email}.`, `Đã mở khóa tài khoản ${target.email}.`)
       );
-      await loadData();
+      await loadData(true);
     } catch (err) {
       onNotify(
-        err instanceof Error
-          ? err.message
-          : pick("Status update failed.", "Cập nhật trạng thái thất bại."),
+        describeError(err, pick, pick("Status update failed.", "Cập nhật trạng thái thất bại.")),
         "error"
       );
     } finally {
@@ -95,210 +115,163 @@ export function AdminPage({ token, profile, onNotify }: AdminPageProps) {
     }
   }
 
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {isAdmin
-              ? pick("Access control and audit logs", "Quản trị RBAC và nhật ký Audit")
-              : pick("Audit logs", "Nhật ký kiểm toán (Audit Logs)")}
-          </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            {isAdmin
-              ? pick(
-                  "Manage Admin, Developer, and Viewer roles and monitor every API key lifecycle event.",
-                  "Phân quyền Admin, Developer, Viewer và giám sát mọi thao tác cấp, xoay, thu hồi API Key."
-                )
-              : pick(
-                  "Review administrative and API key lifecycle events across the workspace.",
-                  "Theo dõi lịch sử thao tác quản trị và cấp phát API Key trong hệ thống."
-                )}
-          </p>
-        </div>
+  const userColumns = {
+    account: pick("Account", "Tài khoản"),
+    role: pick("Role", "Vai trò"),
+    status: pick("Status", "Trạng thái"),
+    created: pick("Joined", "Ngày tham gia"),
+    actions: pick("Actions", "Thao tác"),
+  };
 
-        <button
-          type="button"
-          onClick={() => void loadData()}
-          disabled={loading}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.1] dark:bg-[#161B26] dark:text-slate-200 dark:hover:bg-[#1E2534]"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          {pick("Refresh", "Làm mới")}
-        </button>
-      </div>
+  const loadingRow = <Loading>{pick("Loading...", "Đang tải...")}</Loading>;
+
+  return (
+    <div className={TABLE_PAGE}>
+      <PageHeader
+        title={
+          isAdmin ? pick("Users and audit", "Người dùng và nhật ký") : pick("Audit log", "Nhật ký")
+        }
+        description={pick(
+          "Decide who can create keys, and see every change made to accounts and keys.",
+          "Quyết định ai được tạo key, và xem lại mọi thay đổi với tài khoản và key."
+        )}
+        actions={<RefreshButton loading={loading} onClick={() => void loadData()} />}
+      />
 
       {isAdmin && (
-        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-semibold shadow-2xs dark:border-white/[0.1] dark:bg-[#161B26]">
-          <button
-            type="button"
-            onClick={() => setSubTab("users")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-1.5 transition-colors tabular-nums ${
-              subTab === "users"
-                ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            {pick("Users and roles", "Người dùng và Role")} ({users.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("audit")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-1.5 transition-colors tabular-nums ${
-              subTab === "audit"
-                ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-            }`}
-          >
-            <ScrollText className="h-3.5 w-3.5" />
-            Audit Logs ({logs.length})
-          </button>
+        <div className="shrink-0">
+          <Segmented
+            label={pick("Section", "Mục")}
+            value={subTab}
+            onChange={setSubTab}
+            options={[
+              { id: "users", label: `${pick("Users", "Người dùng")} (${users.length})` },
+              { id: "audit", label: `${pick("Audit log", "Nhật ký")} (${logs.length})` },
+            ]}
+          />
         </div>
       )}
 
-      {/* Users RBAC Table */}
       {isAdmin && subTab === "users" && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-white/[0.08]">
-              <thead className="bg-slate-50 text-xs font-semibold text-slate-500 dark:bg-[#11151E] dark:text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">{pick("Account", "Tài khoản")}</th>
-                  <th className="px-4 py-3">{pick("Role", "Vai trò")}</th>
-                  <th className="px-4 py-3">{pick("Status", "Trạng thái")}</th>
-                  <th className="px-4 py-3">{pick("Created", "Ngày tạo")}</th>
-                  <th className="px-4 py-3 text-right">{pick("Action", "Hành động")}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-                {users.map((u) => {
-                  const isSelf = u.user_id === profile.user_id;
-                  const busy = busyUserId === u.user_id;
-                  return (
-                    <tr key={u.user_id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]">
-                      <td className="px-4 py-3.5">
-                        <div className="flex items-center gap-2 font-medium text-slate-900 dark:text-white">
-                          {u.full_name || u.email}
-                          {isSelf && (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-white/[0.1] dark:text-slate-200">
-                              {pick("You", "Bạn")}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">{u.email}</div>
-                      </td>
-
-                      <td className="px-4 py-3.5">
-                        <select
-                          disabled={busy || isSelf}
-                          value={u.role}
-                          onChange={(e) =>
-                            void handleRoleChange(u, e.target.value as PortalUserRole)
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 dark:border-white/[0.14] dark:bg-[#11151E] dark:text-slate-100 dark:focus:border-[#3ECF8E]"
-                        >
-                          <option value="admin">admin</option>
-                          <option value="developer">developer</option>
-                          <option value="viewer">viewer</option>
-                        </select>
-                      </td>
-
-                      <td className="px-4 py-3.5">
-                        {u.is_active ? (
-                          <span className="inline-flex items-center rounded-md bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">
-                            {pick("Active", "Hoạt động")}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded-md bg-rose-100 px-2 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                            {pick("Locked", "Đã khóa")}
-                          </span>
+        <Panel className={TABLE_PANEL}>
+          {loading ? (
+            loadingRow
+          ) : (
+            <DataTable label={pick("Users", "Người dùng")} columns={Object.values(userColumns)}>
+              {users.map((u, i) => {
+                const isSelf = u.user_id === profile.user_id;
+                const busy = busyUserId === u.user_id;
+                return (
+                  <Row key={u.user_id} index={i}>
+                    <Cell>
+                      <div className="font-medium break-words">
+                        {u.full_name || u.email}
+                        {isSelf && (
+                          <span className="font-normal text-faint"> ({pick("you", "bạn")})</span>
                         )}
-                      </td>
-
-                      <td className="px-4 py-3.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                      </div>
+                      <div className="text-[13px] break-all text-faint">{u.email}</div>
+                    </Cell>
+                    <Cell label={userColumns.role}>
+                      <select
+                        aria-label={pick(`Role of ${u.email}`, `Vai trò của ${u.email}`)}
+                        disabled={busy || isSelf}
+                        value={u.role}
+                        onChange={(e) => void handleRoleChange(u, e.target.value as PortalUserRole)}
+                        className="field max-w-40"
+                      >
+                        <option value="admin">Admin</option>
+                        <option value="developer">Developer</option>
+                        <option value="viewer">Viewer</option>
+                      </select>
+                    </Cell>
+                    <Cell label={userColumns.status}>
+                      {u.is_active ? (
+                        <Badge tone="ok" icon={CheckCircle2}>
+                          {pick("Active", "Hoạt động")}
+                        </Badge>
+                      ) : (
+                        <Badge tone="bad" icon={Lock}>
+                          {pick("Locked", "Đã khóa")}
+                        </Badge>
+                      )}
+                    </Cell>
+                    <Cell label={userColumns.created}>
+                      <span className="font-mono text-[13px] text-soft tabular-nums">
                         {new Date(u.created_at).toLocaleDateString(dateLocale)}
-                      </td>
-
-                      <td className="px-4 py-3.5 text-right">
-                        {!isSelf ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleToggleUserActive(u)}
-                            className={`cursor-pointer rounded-lg border px-3 py-1 text-xs font-medium transition-colors disabled:opacity-40 ${
-                              u.is_active
-                                ? "border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-300 dark:hover:bg-rose-500/15"
-                                : "border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-500/30 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
-                            }`}
-                          >
-                            {u.is_active ? pick("Lock", "Khóa") : pick("Unlock", "Mở khóa")}
-                          </button>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-xs text-slate-400 dark:text-slate-500">
-                            <ShieldCheck className="h-3.5 w-3.5" />
-                            {pick("Current admin", "Admin hiện tại")}
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* Audit Logs Table */}
-      {(!isAdmin || subTab === "audit") && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs dark:border-white/[0.08] dark:bg-[#161B26]">
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-left text-sm dark:divide-white/[0.08]">
-              <thead className="bg-slate-50 text-xs font-semibold text-slate-500 dark:bg-[#11151E] dark:text-slate-400">
-                <tr>
-                  <th className="px-4 py-3">{pick("Timestamp", "Thời gian")}</th>
-                  <th className="px-4 py-3">{pick("Actor", "Người thực hiện")}</th>
-                  <th className="px-4 py-3">{pick("Action", "Hành động")}</th>
-                  <th className="px-4 py-3">{pick("Target", "Đối tượng")}</th>
-                  <th className="px-4 py-3">{pick("Details", "Chi tiết")}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-                {logs.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center text-slate-400 dark:text-slate-500">
-                      {pick("No audit records yet.", "Chưa có bản ghi audit nào.")}
-                    </td>
-                  </tr>
-                ) : (
-                  logs.map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.03]">
-                      <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                        {new Date(log.created_at).toLocaleString(dateLocale)}
-                      </td>
-                      <td className="px-4 py-3 text-xs font-medium text-slate-800 dark:text-slate-200">
-                        {log.actor_email}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 dark:bg-white/[0.08] dark:text-slate-200">
-                          {log.action}
+                      </span>
+                    </Cell>
+                    <Cell label={userColumns.actions}>
+                      {isSelf ? (
+                        <span className="text-[13px] text-faint">
+                          {pick("You cannot change your own access", "Không thể tự đổi quyền của mình")}
                         </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                        {log.target_type}:{log.target_id.slice(0, 12)}
-                      </td>
-                      <td className="max-w-xs truncate px-4 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
-                        {JSON.stringify(log.details)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                      ) : u.is_active ? (
+                        <Button
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() => setLockTarget(u)}
+                        >
+                          {pick("Lock account", "Khóa tài khoản")}
+                        </Button>
+                      ) : (
+                        <Button
+                          disabled={busy}
+                          onClick={() => void handleToggleUserActive(u)}
+                        >
+                          {pick("Unlock account", "Mở khóa")}
+                        </Button>
+                      )}
+                    </Cell>
+                  </Row>
+                );
+              })}
+            </DataTable>
+          )}
+        </Panel>
       )}
+
+      {(!isAdmin || subTab === "audit") &&
+        (!loading && logs.length > 0 ? (
+          <AuditLogTable logs={logs} />
+        ) : (
+          <Panel>
+            {loading ? (
+              loadingRow
+            ) : (
+              <EmptyState
+                title={pick("Nothing recorded yet", "Chưa có bản ghi nào")}
+                body={pick(
+                  "Creating, pausing, or revoking a key will appear here.",
+                  "Việc tạo, tạm dừng hoặc thu hồi key sẽ xuất hiện ở đây."
+                )}
+              />
+            )}
+          </Panel>
+        ))}
+
+      <AnimatePresence>
+        {lockTarget && (
+          <ConfirmDialog
+            danger
+            icon={Lock}
+            title={pick("Lock this account?", "Khóa tài khoản này?")}
+            body={pick(
+              "This person cannot use the portal until you unlock the account.",
+              "Người này không dùng được portal cho tới khi bạn mở khóa."
+            )}
+            details={[
+              { label: "Email", value: lockTarget.email },
+              { label: userColumns.role, value: getRoleCopy(lockTarget.role, lang).label },
+              { label: pick("Active keys", "Key đang bật"), value: lockTarget.active_keys_count ?? 0 },
+            ]}
+            busy={busyUserId === lockTarget.user_id}
+            confirmLabel={pick("Lock account", "Khóa tài khoản")}
+            onCancel={() => setLockTarget(null)}
+            onConfirm={() => void handleToggleUserActive(lockTarget)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

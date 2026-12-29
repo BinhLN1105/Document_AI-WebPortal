@@ -1,140 +1,35 @@
-import { AnimatePresence, motion, useScroll, useSpring, useTransform } from "framer-motion";
-import {
-  ArrowRight,
-  Check,
-  Code2,
-  Copy,
-  Database,
-  GitBranch,
-  KeyRound,
-  Layers,
-  ShieldCheck,
-  Zap,
-} from "lucide-react";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { InteractiveConstellationBg } from "../components/InteractiveConstellationBg";
-import { InteractivePipelineShowcase } from "../components/InteractivePipelineShowcase";
-import { LanguageSwitcher } from "../components/LanguageSwitcher";
-import { API_BASE_URL } from "../lib/api";
-import { useLanguage } from "../lib/i18n";
+import { motion } from "motion/react";
+import { useEffect, useState, type FormEvent } from "react";
+import { AsciiField } from "@/components/AsciiField";
+import { BottomUpDemo } from "@/components/BottomUpDemo";
+import { LanguageSwitcher } from "@/components/LanguageSwitcher";
+import { MotionToggle } from "@/components/MotionToggle";
+import { PixelIcon, type PixelIconName } from "@/components/PixelIcon";
+import { SourceToDoc } from "@/components/SourceToDoc";
+import { ThemeToggle } from "@/components/ThemeToggle";
+import { Button, CodeBlock, Logo } from "@/components/portal-kit";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { API_BASE_URL } from "@/lib/api";
+import { useLanguage } from "@/lib/i18n";
+import { Decode, Reveal, useMotion, useTypewriter } from "@/lib/motion";
 
 interface LandingPageProps {
   onOpenAuth: (mode: "signin" | "signup") => void;
 }
 
-const EASE_OUT = [0.22, 1, 0.36, 1] as const;
+/** Read by the Playground to prefill its repository field after sign-up. */
+const PENDING_REPO_KEY = "codedoc_pending_repo";
+
+const EXAMPLE_REPOS = [
+  "https://github.com/org/awesome-service",
+  "https://github.com/org/billing-api",
+  "https://github.com/org/mobile-app",
+];
 
 type SnippetTab = "curl" | "ts" | "response";
 
-export function LandingPage({ onOpenAuth }: LandingPageProps) {
-  const { pick } = useLanguage();
-  const [snippetTab, setSnippetTab] = useState<SnippetTab>("curl");
-  const [copied, setCopied] = useState(false);
-  const [scrolled, setScrolled] = useState(false);
-  const heroRef = useRef<HTMLDivElement | null>(null);
-
-  const { scrollYProgress } = useScroll();
-  const scaleX = useSpring(scrollYProgress, { stiffness: 180, damping: 30, restDelta: 0.001 });
-
-  const { scrollYProgress: heroScroll } = useScroll({
-    target: heroRef,
-    offset: ["start start", "end start"],
-  });
-  const showcaseY = useTransform(heroScroll, [0, 1], [0, -20]);
-
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 18);
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
-
-  const features = [
-    {
-      title: pick("Five-language Tree-sitter AST", "Phân tích Tree-sitter AST 5 ngôn ngữ"),
-      desc: pick(
-        "Parse TypeScript, JavaScript, Python, Java, and C# into an exact call graph with function signatures, cyclomatic complexity, and feature clusters.",
-        "Phân tích sâu TypeScript, JavaScript, Python, Java và C#. Trích xuất chính xác chữ ký hàm, đồ thị gọi hàm, độ phức tạp vòng và gom cụm tính năng."
-      ),
-      icon: Code2,
-      span: "md:col-span-2",
-    },
-    {
-      title: pick("Bottom-up topological waves", "Xử lý Bottom-Up theo tầng tô-pô"),
-      desc: pick(
-        "Resolve cycles with Tarjan SCC and summarize leaf functions first so every caller inherits verified child context.",
-        "Nén chu trình bằng Tarjan SCC và chạy song song từ hàm lá lên hàm cha để ngữ cảnh hàm con luôn đầy đủ trước khi viết tài liệu cha."
-      ),
-      icon: Layers,
-      span: "md:col-span-1",
-    },
-    {
-      title: pick("Zero-hallucination verification", "Kiểm duyệt chống bịa hàm 0%"),
-      desc: pick(
-        "Cross-check every cited symbol against the real AST code map, scan for prompt leakage, and compile Mermaid diagrams before saving.",
-        "Đối chiếu từng định danh AI nhắc tới với Code Map AST thật, quét rò rỉ prompt và biên dịch sơ đồ Mermaid bằng parser thật trước khi lưu."
-      ),
-      icon: ShieldCheck,
-      span: "md:col-span-1",
-    },
-    {
-      title: pick("Hashed multi-tenant API keys", "Cấp phát khóa API đa khách hàng"),
-      desc: pick(
-        "Issue show-once service, sandbox, and read-only keys stored strictly as SHA-256 hashes with per-key rate limits and daily job quotas.",
-        "Cấp phát khóa service, sandbox và read-only chỉ hiển thị một lần. Lưu băm SHA-256 kèm rate-limit và hạn mức job riêng cho từng client."
-      ),
-      icon: KeyRound,
-      span: "md:col-span-1",
-    },
-    {
-      title: pick("Live RAM progress and ETag cache", "Tiến độ thời gian thực và ETag 304"),
-      desc: pick(
-        "Serve live percentage updates from memory with zero database polling and return HTTP 304 Not Modified for unchanged completed jobs.",
-        "Đọc tiến độ phần trăm trực tiếp từ RAM không tốn truy vấn DB, hỗ trợ If-None-Match trả 304 Not Modified và tái sử dụng cache theo commit SHA."
-      ),
-      icon: Zap,
-      span: "md:col-span-1",
-    },
-    {
-      title: pick("Graceful shutdown and dual storage", "Đóng tiến trình an toàn và lưu trữ kép"),
-      desc: pick(
-        "Drain active jobs safely on container restart while mirroring results across local storage and Supabase backup for automatic recovery.",
-        "Tự dọn job đang chạy an toàn khi nhận SIGTERM/SIGINT, lưu song song đĩa cục bộ và Supabase để tự phục hồi khi thiếu file."
-      ),
-      icon: Database,
-      span: "md:col-span-2",
-    },
-  ];
-
-  const quickstartSteps = [
-    {
-      n: "1",
-      title: pick("Issue an API key in the console", "Khởi tạo API Key trên Portal"),
-      body: pick(
-        "Pick a service, sandbox, or read-only scope with dedicated request rate limits and daily quotas.",
-        "Chọn loại khóa service, sandbox hoặc readonly với giới hạn tốc độ và quota ngày riêng biệt."
-      ),
-    },
-    {
-      n: "2",
-      title: pick("Trigger POST /api/v1/docs/analyze", "Gửi POST /api/v1/docs/analyze"),
-      body: pick(
-        "Receive HTTP 202 Accepted with a job ID immediately. Analyze the full repository or pass changed_files for incremental updates.",
-        "Nhận ngay HTTP 202 Accepted kèm job_id. Hỗ trợ phân tích toàn bộ repo hoặc truyền changed_files để cập nhật cục bộ."
-      ),
-    },
-    {
-      n: "3",
-      title: pick("Poll progress and consume verified docs", "Theo dõi tiến độ và nhận tài liệu"),
-      body: pick(
-        "Track stage progress from RAM while running, then retrieve structured code_map, Markdown, and validated Mermaid diagrams.",
-        "Đọc tiến độ thời gian thực khi đang chạy, sau đó nhận đủ code_map, tài liệu Markdown và sơ đồ Mermaid hợp lệ."
-      ),
-    },
-  ];
-
-  const snippets: Record<SnippetTab, string> = {
-    curl: `curl -X POST "${API_BASE_URL}/api/v1/docs/analyze" \\
+const SNIPPETS: Record<SnippetTab, string> = {
+  curl: `curl -X POST "${API_BASE_URL}/api/v1/docs/analyze" \\
   -H "Content-Type: application/json" \\
   -H "X-API-Key: docai_live_YOUR_API_KEY" \\
   -d '{
@@ -144,7 +39,7 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
     "changed_files": [],
     "granularity": "node"
   }'`,
-    ts: `const res = await fetch("${API_BASE_URL}/api/v1/docs/analyze", {
+  ts: `const res = await fetch("${API_BASE_URL}/api/v1/docs/analyze", {
   method: "POST",
   headers: {
     "Content-Type": "application/json",
@@ -153,13 +48,15 @@ export function LandingPage({ onOpenAuth }: LandingPageProps) {
   body: JSON.stringify({
     repo_url: "https://github.com/org/awesome-service",
     branch: "main",
+    commit_sha: null,
+    changed_files: [],
     granularity: "node",
   }),
 });
 
 const { job_id } = await res.json();
-// Poll realtime progress: GET /api/v1/docs/jobs/\${job_id}`,
-    response: `{
+// Then poll GET /api/v1/docs/jobs/\${job_id}`,
+  response: `{
   "job_id": "doc_job_1798348821626_3efb43",
   "status": "processing",
   "progress": {
@@ -171,415 +68,432 @@ const { job_id } = await res.json();
     "elapsed_seconds": 48
   }
 }`,
-  };
+};
 
-  function handleCardPointerMove(e: MouseEvent<HTMLDivElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-    e.currentTarget.style.setProperty("--my", `${e.clientY - rect.top}px`);
+export function LandingPage({ onOpenAuth }: LandingPageProps) {
+  const { pick } = useLanguage();
+  const [snippetTab, setSnippetTab] = useState<SnippetTab>("curl");
+  const [repoUrl, setRepoUrl] = useState("");
+  const [repoFocused, setRepoFocused] = useState(false);
+  const typing = useMotion() && !repoFocused && repoUrl === "";
+  const typed = useTypewriter(EXAMPLE_REPOS, typing);
+
+  function handleRepoSubmit(e: FormEvent) {
+    e.preventDefault();
+    const url = repoUrl.trim();
+    try {
+      if (url) sessionStorage.setItem(PENDING_REPO_KEY, url);
+      else sessionStorage.removeItem(PENDING_REPO_KEY);
+    } catch {
+      // Storage can be blocked; sign-up still works without the prefill.
+    }
+    onOpenAuth("signup");
   }
 
-  function handleCopySnippet() {
-    void navigator.clipboard.writeText(snippets[snippetTab]);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }
+  const sections = [
+    { id: "how", label: pick("How it works", "Cách hoạt động") },
+    { id: "api", label: "API" },
+    { id: "roles", label: pick("Roles", "Vai trò") },
+  ];
 
-  const roles = [
+  // The browser looks for #section before React has rendered it, so do it again on mount.
+  useEffect(() => {
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+  }, []);
+
+  const steps: Array<{ icon: PixelIconName; sweep: "down" | "up" | "across"; title: string; body: string }> = [
     {
-      name: "Admin",
-      desc: pick(
-        "Issue production service keys, configure per-key quotas, promote accounts, and inspect audit logs.",
-        "Cấp Service Key production, điều chỉnh hạn mức, duyệt nâng quyền tài khoản và xem Audit Logs."
+      icon: "read",
+      sweep: "down",
+      title: pick("Read the code", "Đọc code"),
+      body: pick(
+        "CodeDoc parses the repository to list its functions and which ones call each other.",
+        "CodeDoc phân tích repository để liệt kê các hàm và hàm nào gọi hàm nào."
       ),
     },
     {
-      name: "Developer",
-      desc: pick(
-        "Create sandbox and read-only keys, monitor analysis runs, and inspect generated Markdown in the playground.",
-        "Tạo Sandbox và Read-only Key, theo dõi tiến độ job và kiểm thử trực tiếp trên API Playground."
+      icon: "stack",
+      sweep: "up",
+      title: pick("Write from the bottom up", "Viết từ dưới lên"),
+      body: pick(
+        "The AI documents the smallest functions first, then uses them to explain the functions that call them.",
+        "AI viết tài liệu cho các hàm nhỏ trước, rồi dựa vào đó giải thích những hàm gọi chúng."
       ),
     },
     {
-      name: "Viewer",
-      desc: pick(
-        "Default least-privilege role for new signups. Read-only personal visibility until approved by an admin.",
-        "Vai trò mặc định cho tài khoản mới. Chỉ xem dữ liệu cá nhân, không tạo key cho tới khi được Admin duyệt."
+      icon: "check",
+      sweep: "across",
+      title: pick("Check against the code", "Đối chiếu với code"),
+      body: pick(
+        "Names the AI cites are looked up in the code, and diagrams are checked for errors. If something is wrong, the AI is asked to rewrite.",
+        "Tên mà AI nhắc tới được tra lại trong code, sơ đồ được kiểm tra lỗi. Nếu có chỗ sai, AI phải viết lại."
       ),
     },
   ];
 
+  const capabilities: Array<{ icon: PixelIconName; title: string; body: string }> = [
+    {
+      icon: "languages",
+      title: pick("Five languages", "Năm ngôn ngữ"),
+      body: pick(
+        "TypeScript, JavaScript, Python, Java, and C#.",
+        "TypeScript, JavaScript, Python, Java và C#."
+      ),
+    },
+    {
+      icon: "diagram",
+      title: pick("Text and diagrams", "Văn bản và sơ đồ"),
+      body: pick(
+        "Read Markdown and Mermaid diagrams in the browser, or download them.",
+        "Đọc Markdown và sơ đồ Mermaid trên trình duyệt, hoặc tải về."
+      ),
+    },
+    {
+      icon: "changed",
+      title: pick("Only what changed", "Chỉ phần thay đổi"),
+      body: pick(
+        "Send the list of changed files to update part of the documentation.",
+        "Gửi danh sách file đã đổi để cập nhật một phần tài liệu."
+      ),
+    },
+    {
+      icon: "progress",
+      title: pick("Live progress", "Tiến độ trực tiếp"),
+      body: pick(
+        "Follow each job's current step and log while it runs.",
+        "Theo dõi bước hiện tại và log của từng job khi đang chạy."
+      ),
+    },
+    {
+      icon: "key",
+      title: pick("A key for each app", "Mỗi ứng dụng một key"),
+      body: pick(
+        "Set limits per key, and pause or revoke one at any time.",
+        "Đặt hạn mức theo từng key, tạm dừng hoặc thu hồi bất cứ lúc nào."
+      ),
+    },
+    {
+      icon: "graph",
+      title: pick("Call graph", "Đồ thị gọi hàm"),
+      body: pick(
+        "Move from a function to the ones it calls and the ones that call it.",
+        "Đi từ một hàm tới những hàm nó gọi và những hàm gọi nó."
+      ),
+    },
+  ];
+
+  const roles = [
+    {
+      name: "Viewer",
+      body: pick(
+        "Every new account starts here. Can view its own data but cannot create keys.",
+        "Mọi tài khoản mới bắt đầu ở đây. Xem được dữ liệu của mình, chưa tạo được key."
+      ),
+    },
+    {
+      name: "Developer",
+      body: pick(
+        "Creates sandbox and read-only keys, runs jobs, and reads the results.",
+        "Tạo key Sandbox và key chỉ đọc, chạy job và đọc kết quả."
+      ),
+    },
+    {
+      name: "Admin",
+      body: pick(
+        "Creates production keys, sets limits, manages accounts, and reads the audit log.",
+        "Tạo key cho production, đặt hạn mức, quản lý tài khoản và xem nhật ký."
+      ),
+    },
+  ];
+
+  const tabs: Array<{ id: SnippetTab; label: string; hint: string }> = [
+    { id: "curl", label: "cURL", hint: pick("From a terminal or CI", "Từ terminal hoặc CI") },
+    { id: "ts", label: "TypeScript", hint: pick("From your own service", "Từ ứng dụng của bạn") },
+    {
+      id: "response",
+      label: pick("Progress response", "Phản hồi tiến độ"),
+      hint: pick("What you get back while it runs", "Dữ liệu trả về khi job đang chạy"),
+    },
+  ];
+
+  const heading =
+    "text-[32px] leading-[1.15] font-medium tracking-tight text-balance sm:text-[44px]";
+  const frame = "mx-auto max-w-[1152px] border-line md:border-x";
+  const intro = "px-4 py-16 text-center sm:px-8 sm:py-20";
+  const lead = "mx-auto mt-4 max-w-xl text-base leading-relaxed text-soft text-balance";
+
   return (
-    <div className="relative min-h-screen overflow-x-clip bg-[#0F1117] text-slate-100">
-      {/* Subtle Top Scroll Progress */}
-      <motion.div
-        style={{ scaleX }}
-        className="fixed left-0 right-0 top-0 z-50 h-[2px] origin-left bg-[#3ECF8E]"
-      />
-
-      {/* Full-Bleed Architectural Background */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
-        <div className="bg-hero-glow absolute inset-0" />
-        <div className="bg-studio-grid absolute inset-0 [mask-image:radial-gradient(ellipse_85%_60%_at_50%_0%,#000_55%,transparent_100%)]" />
-      </div>
-      <InteractiveConstellationBg />
-
-      {/* Borderless Header at y = 0, Clean Surface Separation on Scroll */}
-      <header
-        className={`fixed inset-x-0 top-0 z-40 transition-colors duration-200 ${
-          scrolled
-            ? "border-b border-white/[0.09] bg-[#0F1117]/88 backdrop-blur-md"
-            : "border-b border-transparent bg-transparent"
-        }`}
-      >
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
-          <a href="#" className="group flex items-center gap-2.5 text-base font-bold tracking-tight text-white">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.14] bg-[#161A23] transition-colors group-hover:border-[#3ECF8E]/50">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <path d="M9 7L4 12L9 17" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M15 7L20 12L15 17" stroke="#3ECF8E" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+    <div className="min-h-dvh overflow-x-clip">
+      <header className="sticky top-0 z-20 border-b border-line bg-ground">
+        <div className={`${frame} flex h-16 items-center justify-between gap-2 px-4 sm:px-6`}>
+          <div className="flex items-center gap-8">
+            <span className="flex items-center gap-3">
+              <Logo />
+              <span className="font-display text-lg font-semibold tracking-tight">CodeDoc</span>
             </span>
-            <span>CodeDoc</span>
-          </a>
-
-          <nav className="hidden items-center gap-7 text-sm font-medium text-slate-300 md:flex">
-            <a href="#pipeline" className="transition-colors hover:text-white">
-              {pick("Pipeline", "Quy trình")}
-            </a>
-            <a href="#features" className="transition-colors hover:text-white">
-              {pick("Architecture", "Kiến trúc")}
-            </a>
-            <a href="#quickstart" className="transition-colors hover:text-white">
-              {pick("Quickstart", "Tích hợp API")}
-            </a>
-            <a href="#security" className="transition-colors hover:text-white">
-              {pick("Access control", "Phân quyền")}
-            </a>
-          </nav>
-
-          <div className="flex items-center gap-2.5">
-            <LanguageSwitcher variant="dark" />
-            <button
-              type="button"
-              onClick={() => onOpenAuth("signin")}
-              className="cursor-pointer rounded-lg px-3 py-1.5 text-sm font-medium text-slate-200 transition-colors hover:text-white"
-            >
+            <nav aria-label={pick("On this page", "Trong trang này")} className="hidden gap-1 lg:flex">
+              {sections.map((s) => (
+                <a
+                  key={s.id}
+                  href={`#${s.id}`}
+                  className="inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-medium text-soft transition-colors duration-150 hover:text-ink"
+                >
+                  {s.label}
+                </a>
+              ))}
+            </nav>
+          </div>
+          <div className="flex items-center">
+            <LanguageSwitcher />
+            <ThemeToggle />
+            <Button className="ml-2" onClick={() => onOpenAuth("signin")}>
               {pick("Sign in", "Đăng nhập")}
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenAuth("signup")}
-              className="btn-primary-sheen hidden cursor-pointer items-center gap-1.5 rounded-lg px-4 py-1.5 text-sm font-semibold text-[#07150E] transition-transform duration-150 hover:-translate-y-0.5 sm:inline-flex"
-            >
-              {pick("Get started", "Bắt đầu")}
-            </button>
+            </Button>
           </div>
         </div>
       </header>
 
-      {/* Hero Section: Centered Monumental Display Headline + Wide Interactive Workbench */}
-      <section ref={heroRef} className="relative z-10 pb-20 pt-28 sm:pb-24 sm:pt-36">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="mx-auto max-w-4xl text-center">
-            <motion.h1
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, ease: EASE_OUT }}
-              className="text-[clamp(2.65rem,6vw,4.5rem)] font-extrabold leading-[1.06] tracking-[-0.035em] text-white"
-            >
+      <main>
+        <section className="blueprint relative isolate overflow-hidden">
+          <AsciiField
+            shape="wave"
+            className="absolute inset-x-0 bottom-0 -z-10 h-56 text-accent sm:h-72"
+          />
+          <div className={`mx-auto max-w-[1152px] relative px-4 pt-16 pb-60 text-center sm:px-8 sm:pt-24 sm:pb-72`}>
+            <h1 className="text-[40px] leading-[1.08] font-medium tracking-[-0.03em] text-balance sm:text-[64px]">
+              {pick("Documentation that points back to", "Tài liệu luôn dẫn về")}{" "}
+              <span className="text-accent sm:block">
+                <Decode text={pick("your code", "đúng dòng code")} />
+              </span>
+            </h1>
+            <p className="mx-auto mt-6 max-w-xl text-lg leading-relaxed text-soft text-pretty">
               {pick(
-                "Architecture-grade code docs, verified against your AST.",
-                "Tài liệu mã nguồn chuẩn kiến trúc, xác thực bằng AST."
-              )}
-            </motion.h1>
-
-            <motion.p
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.4, delay: 0.08, ease: EASE_OUT }}
-              className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-slate-300 sm:text-lg"
-            >
-              {pick(
-                "Parse GitHub repositories with Tree-sitter, synthesize bottom-up Markdown and Mermaid diagrams, and deliver verified output over a multi-tenant API.",
-                "Phân tích kho mã GitHub bằng Tree-sitter, sinh tài liệu Markdown và sơ đồ Mermaid theo thứ tự phụ thuộc, phân phối qua Cloud API đa khách hàng."
-              )}
-            </motion.p>
-
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.38, delay: 0.14, ease: EASE_OUT }}
-              className="mt-8 flex justify-center"
-            >
-              <button
-                type="button"
-                onClick={() => onOpenAuth("signin")}
-                className="btn-primary-sheen group inline-flex cursor-pointer items-center gap-2.5 rounded-xl px-6 py-3.5 text-sm font-bold text-[#07150E] transition-transform duration-200 hover:-translate-y-0.5"
-              >
-                <KeyRound className="h-4 w-4" />
-                {pick("Open Developer Console", "Mở Developer Console")}
-                <ArrowRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" />
-              </button>
-            </motion.div>
-          </div>
-
-          {/* Wide Interactive Pipeline Workbench */}
-          <motion.div
-            id="pipeline"
-            style={{ y: showcaseY }}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.2, ease: EASE_OUT }}
-            className="mx-auto mt-14 max-w-5xl scroll-mt-24"
-          >
-            <InteractivePipelineShowcase />
-          </motion.div>
-        </div>
-      </section>
-
-      {/* Capabilities Grid */}
-      <section id="features" className="relative z-10 scroll-mt-20 py-20">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <motion.div
-            initial={{ opacity: 0, y: 14 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.25 }}
-            transition={{ duration: 0.4, ease: EASE_OUT }}
-            className="max-w-2xl"
-          >
-            <h2 className="text-3xl font-bold tracking-[-0.025em] text-white sm:text-4xl">
-              {pick(
-                "Built for verifiable accuracy in production",
-                "Thiết kế cho độ chính xác kỹ thuật ở môi trường production"
-              )}
-            </h2>
-            <p className="mt-3 text-base leading-relaxed text-slate-300">
-              {pick(
-                "Every stage pairs deterministic static analysis with automated verification so downstream RAG chatbots and engineers receive dependable documentation.",
-                "Mỗi chặng kết hợp phân tích tĩnh bằng mã nguồn với kiểm duyệt tự động để chatbot RAG và lập trình viên luôn nhận tài liệu đáng tin cậy."
+                "Give CodeDoc a GitHub repository. It writes the documentation, then checks the names it uses against your source.",
+                "Đưa CodeDoc một repository GitHub. CodeDoc viết tài liệu, rồi đối chiếu những tên đã dùng với mã nguồn của bạn."
               )}
             </p>
-          </motion.div>
 
-          <div className="mt-10 grid grid-cols-1 gap-4 md:grid-cols-3">
-            {features.map((feat, idx) => {
-              const Icon = feat.icon;
-              return (
-                <motion.div
-                  key={feat.title}
-                  onMouseMove={handleCardPointerMove}
-                  initial={{ opacity: 0, y: 14 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true, amount: 0.15 }}
-                  transition={{
-                    duration: 0.3,
-                    delay: Math.min(idx * 0.04, 0.2),
-                    ease: EASE_OUT,
-                  }}
-                  className={`interactive-card group rounded-2xl p-6 transition-colors duration-200 hover:border-[#3ECF8E]/35 ${feat.span}`}
-                >
-                  <div className="relative z-10 inline-flex rounded-xl border border-[#3ECF8E]/25 bg-[#3ECF8E]/10 p-2.5 text-[#3ECF8E]">
-                    <Icon className="h-5 w-5" />
-                  </div>
-
-                  <h3 className="relative z-10 mt-5 text-base font-semibold tracking-tight text-white">
-                    {feat.title}
-                  </h3>
-                  <p className="relative z-10 mt-2 text-sm leading-relaxed text-slate-300">
-                    {feat.desc}
-                  </p>
-                </motion.div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* Interactive API Quickstart */}
-      <section
-        id="quickstart"
-        className="relative z-10 scroll-mt-20 border-y border-white/[0.09] bg-[#131722]/90 py-20 backdrop-blur-sm"
-      >
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
-            <motion.div
-              initial={{ opacity: 0, y: 14 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.25 }}
-              transition={{ duration: 0.4, ease: EASE_OUT }}
-              className="space-y-6 lg:col-span-5"
+            <form
+              onSubmit={handleRepoSubmit}
+              className="mx-auto mt-10 max-w-[600px] rounded-2xl border border-line bg-surface p-2 text-left shadow-[0_24px_60px_-24px_rgb(0_0_0/0.35)] transition-colors duration-150 focus-within:border-accent"
             >
-              <div>
-                <h2 className="text-3xl font-bold tracking-[-0.025em] text-white">
-                  {pick("Integrate over standard HTTP REST", "Tích hợp nhanh qua HTTP REST chuẩn")}
-                </h2>
-                <p className="mt-3 text-base leading-relaxed text-slate-300">
+              <label htmlFor="landing-repo" className="block px-3 pt-2 text-[13px] font-medium text-soft">
+                {pick("GitHub repository", "Repository GitHub")}
+              </label>
+              <div className="relative">
+                <input
+                  id="landing-repo"
+                  type="url"
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-describedby="landing-repo-note"
+                  value={repoUrl}
+                  onChange={(e) => setRepoUrl(e.target.value)}
+                  onFocus={() => setRepoFocused(true)}
+                  onBlur={() => setRepoFocused(false)}
+                  className="h-12 w-full bg-transparent px-3 font-mono text-base text-ink outline-none sm:text-[15px]"
+                />
+                {repoUrl === "" && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 flex items-center overflow-hidden px-3 font-mono text-[15px] whitespace-nowrap text-faint"
+                  >
+                    {typing ? typed : EXAMPLE_REPOS[0]}
+                    {typing && <span className="caret ml-0.5 h-5 w-2 shrink-0 bg-accent" />}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex flex-col gap-3 border-t border-line px-1 pt-2 sm:flex-row sm:items-center sm:justify-between">
+                <p id="landing-repo-note" className="px-2 text-[13px] leading-5 text-soft">
                   {pick(
-                    "Send one request with your X-API-Key header and receive structured documentation ready for RAG ingestion or browser preview.",
-                    "Gửi một yêu cầu kèm header X-API-Key và nhận tài liệu có cấu trúc sẵn sàng nạp vào RAG hoặc đọc trực tiếp trên trình duyệt."
+                    "You need an account to run it. The link is kept for the Playground.",
+                    "Cần có tài khoản để chạy. Đường dẫn được giữ lại cho Playground."
                   )}
                 </p>
+                <Button type="submit" variant="primary" className="shrink-0">
+                  {pick("Create an account", "Tạo tài khoản")}
+                </Button>
               </div>
-
-              <ol className="space-y-4">
-                {quickstartSteps.map((step) => (
-                  <li key={step.n} className="flex items-start gap-3.5">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#3ECF8E]/35 bg-[#3ECF8E]/12 font-mono text-xs font-bold text-[#3ECF8E] tabular-nums">
-                      {step.n}
-                    </span>
-                    <div>
-                      <div className="text-sm font-semibold text-white">{step.title}</div>
-                      <p className="mt-1 text-sm leading-relaxed text-slate-300">{step.body}</p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </motion.div>
-
-            {/* Interactive Code Window */}
-            <motion.div
-              initial={{ opacity: 0, y: 16 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.2 }}
-              transition={{ duration: 0.42, delay: 0.06, ease: EASE_OUT }}
-              className="overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0D1018] shadow-2xl lg:col-span-7"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.09] bg-[#181D29] px-4">
-                <div className="flex items-center gap-1" role="tablist">
-                  {(
-                    [
-                      { id: "curl", label: "cURL" },
-                      { id: "ts", label: "TypeScript" },
-                      { id: "response", label: "Progress JSON" },
-                    ] as Array<{ id: SnippetTab; label: string }>
-                  ).map((t) => {
-                    const active = snippetTab === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setSnippetTab(t.id)}
-                        className={`relative cursor-pointer px-3.5 py-3 font-mono text-xs font-medium transition-colors ${
-                          active ? "text-white" : "text-slate-400 hover:text-slate-200"
-                        }`}
-                      >
-                        {t.label}
-                        {active && (
-                          <motion.div
-                            layoutId="quickstart-tab-line"
-                            transition={{ duration: 0.2, ease: EASE_OUT }}
-                            className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#3ECF8E]"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleCopySnippet}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.06] px-3 py-1 font-mono text-xs font-medium text-white transition-colors hover:border-[#3ECF8E]/50 hover:bg-white/[0.12]"
-                >
-                  {copied ? (
-                    <Check className="h-3.5 w-3.5 text-[#3ECF8E]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  {copied ? pick("Copied", "Đã chép") : "Copy"}
-                </button>
-              </div>
-
-              <div className="p-5">
-                <AnimatePresence mode="wait">
-                  <motion.pre
-                    key={snippetTab}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.16, ease: EASE_OUT }}
-                    className="overflow-x-auto font-mono text-xs leading-6 text-slate-100"
-                  >
-                    {snippets[snippetTab]}
-                  </motion.pre>
-                </AnimatePresence>
-              </div>
-            </motion.div>
+            </form>
+            <div className="absolute right-3 bottom-3 rounded-lg border border-line bg-surface">
+              <MotionToggle />
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* Least-Privilege RBAC & Tenant Isolation (Flat Editorial Layout, No Nested Card Cages) */}
-      <section id="security" className="relative z-10 scroll-mt-20 py-20">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6">
-          <div className="grid grid-cols-1 items-start gap-12 lg:grid-cols-12">
-            <div className="lg:col-span-5">
-              <h2 className="text-3xl font-bold tracking-[-0.025em] text-white">
-                {pick(
-                  "Least-privilege access from sign-in to every job query",
-                  "Phân quyền chặt chẽ từ đăng nhập tới từng truy vấn Job"
-                )}
+        <section className="border-t border-line">
+          <div className={`${frame} rail px-4 py-12 sm:px-8 sm:py-16`}>
+            <Reveal>
+              <SourceToDoc />
+            </Reveal>
+          </div>
+        </section>
+
+        <section id="how" tabIndex={-1} className="scroll-mt-16 border-t border-line outline-none">
+          <div className={`${frame} rail`}>
+            <Reveal className={intro}>
+              <h2 className={heading}>{pick("How it works", "Cách hoạt động")}</h2>
+            </Reveal>
+            <ol className="grid border-t border-line md:grid-cols-3">
+              {steps.map((step, i) => (
+                <li
+                  key={step.title}
+                  className="border-line p-6 not-first:border-t sm:p-8 md:not-first:border-t-0 md:not-first:border-l"
+                >
+                  <Reveal delay={i * 80}>
+                    <PixelIcon name={step.icon} sweep={step.sweep} />
+                    <h3 className="mt-8 text-xl font-medium tracking-tight">
+                      <span className="mr-2 text-accent tabular-nums">{i + 1}.</span>
+                      {step.title}
+                    </h3>
+                    <p className="mt-2 text-[15px] leading-relaxed text-soft">{step.body}</p>
+                  </Reveal>
+                </li>
+              ))}
+            </ol>
+            <div className="border-t border-line bg-surface">
+              <BottomUpDemo />
+            </div>
+          </div>
+        </section>
+
+        <section id="api" tabIndex={-1} className="scroll-mt-16 border-t border-line outline-none">
+          <div className={`${frame} rail`}>
+            <Reveal className={intro}>
+              <h2 className={heading}>
+                {pick("Start a job with", "Tạo job bằng")}{" "}
+                <span className="text-accent">{pick("one request", "một request")}</span>
               </h2>
-              <p className="mt-4 text-base leading-relaxed text-slate-300">
+              <p className={lead}>
                 {pick(
-                  "Accounts authenticate with Supabase Auth JWT and default to Viewer until promoted by an admin, protecting LLM quotas from unauthorized key creation.",
-                  "Tài khoản xác thực bằng Supabase Auth JWT và mặc định ở vai trò Viewer cho tới khi được Admin duyệt nâng quyền, bảo vệ quota LLM khỏi truy cập trái phép."
+                  "You get a job ID right away. Use it to follow progress and fetch the finished documentation.",
+                  "Bạn nhận ngay mã job. Dùng mã đó để theo dõi tiến độ và lấy tài liệu khi hoàn tất."
                 )}
               </p>
-              <div className="mt-7">
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth("signup")}
-                  className="btn-primary-sheen inline-flex cursor-pointer items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-[#07150E] transition-transform duration-150 hover:-translate-y-0.5"
-                >
-                  {pick("Create portal account", "Tạo tài khoản Portal")}
-                  <ArrowRight className="h-4 w-4" />
-                </button>
+            </Reveal>
+            <Tabs
+              orientation="vertical"
+              value={snippetTab}
+              onValueChange={(next) => setSnippetTab(next as SnippetTab)}
+              className="grid border-t border-line lg:grid-cols-[320px_minmax(0,1fr)]"
+            >
+              <TabsList
+                aria-label={pick("Example shown", "Ví dụ hiển thị")}
+                className="border-line max-lg:border-b lg:border-r"
+              >
+                {tabs.map((tab) => {
+                  const on = snippetTab === tab.id;
+                  return (
+                    <TabsTrigger
+                      key={tab.id}
+                      value={tab.id}
+                      className={`relative block w-full cursor-pointer border-b border-line px-6 py-5 text-left max-lg:last:border-b-0 ${
+                        on ? "bg-surface" : "hover:bg-surface"
+                      }`}
+                    >
+                      {on && (
+                        <motion.span
+                          layoutId="snippet-tab"
+                          aria-hidden="true"
+                          className="absolute inset-y-0 left-0 w-[3px] bg-accent"
+                        />
+                      )}
+                      <span className={`block font-medium ${on ? "text-ink" : "text-soft"}`}>{tab.label}</span>
+                      <span className="mt-0.5 block text-sm text-faint">{tab.hint}</span>
+                    </TabsTrigger>
+                  );
+                })}
+              </TabsList>
+              <div className="min-w-0 p-4 sm:p-8 lg:min-h-[440px]">
+                {tabs.map((tab) => (
+                  <TabsContent key={tab.id} value={tab.id}>
+                    <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}>
+                      <CodeBlock title={tab.label} code={SNIPPETS[tab.id]} />
+                    </motion.div>
+                  </TabsContent>
+                ))}
               </div>
-            </div>
+            </Tabs>
+          </div>
+        </section>
 
-            <div className="divide-y divide-white/[0.1] border-y border-white/[0.1] lg:col-span-7">
+        <section className="border-t border-line">
+          <div className={`${frame} rail`}>
+            <Reveal className={intro}>
+              <h2 className={heading}>{pick("What you can do", "Bạn làm được gì")}</h2>
+            </Reveal>
+            {/* The 1px gap over the line colour draws the hairlines between cells. */}
+            <dl className="grid gap-px border-t border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
+              {capabilities.map((c) => (
+                <div
+                  key={c.title}
+                  className="bg-ground p-6 transition-colors duration-200 hover:bg-surface sm:p-8"
+                >
+                  <dt className="text-lg font-medium tracking-tight">
+                    <span className="mb-8 block">
+                      <PixelIcon name={c.icon} sweep="across" />
+                    </span>
+                    {c.title}
+                  </dt>
+                  <dd className="mt-2 text-[15px] leading-relaxed text-soft">{c.body}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </section>
+
+        <section id="roles" tabIndex={-1} className="scroll-mt-16 border-t border-line outline-none">
+          <div className={`${frame} rail`}>
+            <Reveal className={intro}>
+              <h2 className={heading}>
+                {pick("You decide who can run jobs", "Bạn quyết định ai được chạy job")}
+              </h2>
+            </Reveal>
+            <dl className="grid border-t border-line md:grid-cols-3">
               {roles.map((r) => (
                 <div
                   key={r.name}
-                  className="grid grid-cols-1 gap-2 py-5 sm:grid-cols-12 sm:items-baseline sm:gap-6"
+                  className="border-line p-6 not-first:border-t sm:p-8 md:not-first:border-t-0 md:not-first:border-l"
                 >
-                  <div className="font-mono text-sm font-semibold text-[#3ECF8E] sm:col-span-3">
-                    {r.name}
-                  </div>
-                  <p className="text-sm leading-relaxed text-slate-300 sm:col-span-9">{r.desc}</p>
+                  <dt className="text-xl font-medium tracking-tight">{r.name}</dt>
+                  <dd className="mt-2 text-[15px] leading-relaxed text-soft">{r.body}</dd>
                 </div>
               ))}
-            </div>
+            </dl>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* Footer */}
-      <footer className="relative z-10 border-t border-white/[0.09] bg-[#0D1017]/90 py-7 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 text-xs text-slate-400 sm:flex-row sm:px-6">
-          <div className="flex items-center gap-2">
-            <GitBranch className="h-3.5 w-3.5 text-[#3ECF8E]" />
-            <span className="font-semibold text-white">CodeDoc</span>
-            <span>
-              {pick(
-                "Code Documentation Generator (Team 2.1)",
-                "Code Documentation Generator (Nhóm 2.1)"
-              )}
-            </span>
-          </div>
-          <div className="flex items-center gap-4">
+        <section className="relative isolate overflow-hidden bg-accent text-on-accent">
+          {/* Masked in the middle so the symbols never run behind the text. */}
+          <AsciiField
+            shape="sides"
+            className="absolute inset-0 -z-10 opacity-70 max-lg:hidden [mask-image:linear-gradient(to_right,#000_18%,transparent_30%,transparent_70%,#000_82%)]"
+          />
+          <div className="mx-auto max-w-[640px] px-4 py-20 text-center sm:py-28">
+            <h2 className={heading}>
+              {pick("Try it on your repository", "Thử với repository của bạn")}
+            </h2>
             <button
               type="button"
-              onClick={() => onOpenAuth("signin")}
-              className="cursor-pointer font-semibold text-white transition-colors hover:text-[#3ECF8E]"
+              onClick={() => onOpenAuth("signup")}
+              className="mt-8 inline-flex min-h-12 cursor-pointer items-center rounded-lg bg-[#0a0a0a] px-6 text-[15px] font-medium text-white transition-transform duration-150 hover:scale-[1.02] focus-visible:outline-current active:scale-[0.97]"
             >
-              {pick("Console Sign In", "Đăng nhập Console")}
+              {pick("Create an account", "Tạo tài khoản")}
             </button>
           </div>
+        </section>
+      </main>
+
+      <footer className="border-line">
+        <div className={`${frame} flex flex-wrap items-center justify-between gap-4 px-4 py-6 text-sm sm:px-6`}>
+          <p className="text-soft">
+            <span className="font-semibold text-ink">CodeDoc</span>{" "}
+            {pick("by Team 2.1", "của Nhóm 2.1")}
+          </p>
+          <Button variant="ghost" size="sm" onClick={() => onOpenAuth("signin")}>
+            {pick("Sign in", "Đăng nhập")}
+          </Button>
         </div>
       </footer>
     </div>

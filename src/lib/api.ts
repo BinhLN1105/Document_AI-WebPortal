@@ -2,6 +2,7 @@ import type {
   ApiKeyItem,
   ApiKeyScope,
   ApiKeyType,
+  JobEvent,
   JobLogEntry,
   JobProgress,
   PortalAuditLog,
@@ -10,11 +11,20 @@ import type {
   PortalProfile,
   PortalUsageOverview,
   PortalUserRole,
-} from "../types";
+} from "@/types";
 
-export const API_BASE_URL = (
+const configuredApiUrl = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || "http://localhost:3000"
 ).replace(/\/+$/, "");
+
+/**
+ * "localhost" means the device showing the page. When a phone opens the portal by this
+ * machine's network address, the API is on that same address, not on the phone.
+ */
+export const API_BASE_URL = configuredApiUrl.replace(
+  /^(https?:\/\/)(?:localhost|127\.0\.0\.1)(?=[:/]|$)/i,
+  (_, scheme: string) => `${scheme}${window.location.hostname}`
+);
 
 export class ApiClientError extends Error {
   constructor(
@@ -24,6 +34,61 @@ export class ApiClientError extends Error {
   ) {
     super(message);
     this.name = "ApiClientError";
+  }
+}
+
+/**
+ * Keys typed in the Playground, by the job each one started. Such a job may belong to the
+ * key's owner, so reading it needs the same key. Kept in memory only, never in storage.
+ */
+const jobKeys = new Map<string, string>();
+
+export function forgetJobKeys(): void {
+  jobKeys.clear();
+}
+
+/** Fired on window when a job starts or ends, here or anywhere else, so lists and counts update at once. */
+export const JOBS_CHANGED_EVENT = "codedoc:jobs-changed";
+
+export function announceJobsChanged(): void {
+  window.dispatchEvent(new Event(JOBS_CHANGED_EVENT));
+}
+
+/** Reads server-sent events until the server closes the stream. Data that is not JSON is skipped. */
+async function readEventStream(
+  body: ReadableStream<Uint8Array>,
+  onEvent: (eventType: string, data: unknown) => void,
+  onActivity?: () => void
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    onActivity?.();
+
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split(/\r?\n\r?\n/);
+    buffer = frames.pop() ?? "";
+
+    for (const frame of frames) {
+      let eventType = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith("event:")) eventType = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) continue;
+      let data: unknown;
+      try {
+        data = JSON.parse(dataLines.join("\n"));
+      } catch {
+        continue;
+      }
+      onEvent(eventType, data);
+    }
   }
 }
 
@@ -150,23 +215,17 @@ export const portalApi = {
   getJobDetail(token: string, jobId: string) {
     return requestJson<{ job: PortalJobItem; progress: JobProgress | null }>(
       `/api/v1/portal/jobs/${encodeURIComponent(jobId)}`,
-      { token }
+      { token, apiKey: jobKeys.get(jobId) }
     );
   },
 
+  /** The log so far as plain JSON, for an instant first view and when SSE is unavailable. */
   getJobLogs(
     token: string,
     jobId: string,
-    options?: {
-      afterSeq?: number;
-      apiKey?: string;
-    }
+    afterSeq = 0
   ) {
-    const qs = new URLSearchParams();
-    if (options?.afterSeq && options.afterSeq > 0) {
-      qs.set("after_seq", String(options.afterSeq));
-    }
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const suffix = afterSeq > 0 ? `?after_seq=${afterSeq}` : "";
     return requestJson<{
       job_id: string;
       status: string;
@@ -174,7 +233,7 @@ export const portalApi = {
       last_seq: number;
     }>(`/api/v1/portal/jobs/${encodeURIComponent(jobId)}/logs${suffix}`, {
       token,
-      ...(options?.apiKey?.trim() ? { apiKey: options.apiKey.trim() } : {}),
+      apiKey: jobKeys.get(jobId),
     });
   },
 
@@ -190,16 +249,13 @@ export const portalApi = {
       onLog: (entry: JobLogEntry) => void;
       onEnd?: (status: string) => void;
       onError?: (message: string) => void;
-    },
-    options?: {
-      apiKey?: string;
     }
   ): () => void {
     const controller = new AbortController();
-    const trimmedApiKey = options?.apiKey?.trim();
 
     void (async () => {
       let receivedEnd = false;
+      const apiKey = jobKeys.get(jobId);
       try {
         const resp = await fetch(
           `${API_BASE_URL}/api/v1/portal/jobs/${encodeURIComponent(jobId)}/logs/stream`,
@@ -208,7 +264,7 @@ export const portalApi = {
             headers: {
               Authorization: `Bearer ${token}`,
               Accept: "text/event-stream",
-              ...(trimmedApiKey ? { "X-API-Key": trimmedApiKey } : {}),
+              ...(apiKey ? { "X-API-Key": apiKey } : {}),
             },
             signal: controller.signal,
           }
@@ -224,44 +280,14 @@ export const portalApi = {
         }
 
         callbacks.onOpen?.();
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder("utf-8");
-        let buffer = "";
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split(/\r?\n\r?\n/);
-          buffer = frames.pop() ?? "";
-
-          for (const frame of frames) {
-            if (!frame.trim() || frame.startsWith(":")) continue;
-            let eventType = "message";
-            const dataLines: string[] = [];
-            for (const line of frame.split(/\r?\n/)) {
-              if (line.startsWith("event:")) {
-                eventType = line.slice(6).trim();
-              } else if (line.startsWith("data:")) {
-                dataLines.push(line.slice(5).trim());
-              }
-            }
-            if (dataLines.length === 0) continue;
-            const rawData = dataLines.join("\n");
-            try {
-              const parsed = JSON.parse(rawData) as Record<string, unknown>;
-              if (eventType === "log") {
-                callbacks.onLog(parsed as unknown as JobLogEntry);
-              } else if (eventType === "end") {
-                receivedEnd = true;
-                callbacks.onEnd?.(String(parsed.status ?? "done"));
-              }
-            } catch {
-              // ignore non-JSON SSE frames
-            }
+        await readEventStream(resp.body, (eventType, data) => {
+          if (eventType === "log") {
+            callbacks.onLog(data as JobLogEntry);
+          } else if (eventType === "end") {
+            receivedEnd = true;
+            callbacks.onEnd?.(String((data as { status?: string }).status ?? "done"));
           }
-        }
+        });
 
         if (!receivedEnd && !controller.signal.aborted) {
           callbacks.onError?.("Log stream disconnected");
@@ -272,6 +298,47 @@ export const portalApi = {
       }
     })();
 
+    return () => controller.abort();
+  },
+
+  /**
+   * Job changes as they happen: every job for an admin, one's own for anyone else.
+   * Returns a function that stops listening; onClose is not called after that.
+   */
+  streamJobEvents(
+    token: string,
+    callbacks: {
+      onOpen: () => void;
+      /** Any bytes at all, including the server's heartbeat. */
+      onActivity: () => void;
+      onEvent: (event: JobEvent) => void;
+      onClose: (err?: unknown) => void;
+    }
+  ): () => void {
+    const controller = new AbortController();
+    void (async () => {
+      let failure: unknown;
+      try {
+        const resp = await fetch(`${API_BASE_URL}/api/v1/portal/events`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+          signal: controller.signal,
+        });
+        if (!resp.ok || !resp.body) {
+          throw new ApiClientError(resp.status, "EVENT_STREAM_FAILED", "Event stream failed");
+        }
+        callbacks.onOpen();
+        await readEventStream(
+          resp.body,
+          (eventType, data) => {
+            if (eventType === "job") callbacks.onEvent(data as JobEvent);
+          },
+          callbacks.onActivity
+        );
+      } catch (err) {
+        failure = err;
+      }
+      if (!controller.signal.aborted) callbacks.onClose(failure);
+    })();
     return () => controller.abort();
   },
 
@@ -294,32 +361,28 @@ export const portalApi = {
     );
   },
 
-  // Direct Docs API calls for Playground testing with a real X-API-Key
-  triggerAnalyze(
-    apiKey: string,
+  /** Starts a job with the typed key, or with the user's Default key when it is empty. */
+  async runPlayground(
+    token: string,
     body: {
       repo_url: string;
       branch: string;
       commit_sha: string | null;
       changed_files: string[];
       granularity: "node" | "module";
-    }
+    },
+    typedKey = ""
   ) {
-    return requestJson<{ job_id: string; status: string; deduplicated?: boolean }>(
-      "/api/v1/docs/analyze",
-      { method: "POST", apiKey, body }
+    const apiKey = typedKey.trim();
+    // A header cannot carry other characters: fetch would fail as if the API were down.
+    if (/[^\x21-\x7e]/.test(apiKey)) {
+      throw new ApiClientError(401, "INVALID_API_KEY", "This API key is invalid");
+    }
+    const created = await requestJson<{ job_id: string; status: string; deduplicated?: boolean }>(
+      "/api/v1/portal/playground/analyze",
+      { method: "POST", token, apiKey, body }
     );
-  },
-
-  pollJobStatus(apiKey: string, jobId: string) {
-    return requestJson<{
-      job_id: string;
-      status: "processing" | "done" | "failed";
-      progress?: JobProgress;
-      commit_sha?: string;
-      code_map?: unknown[];
-      documents?: unknown[];
-      error?: { code: string; message: string };
-    }>(`/api/v1/docs/jobs/${encodeURIComponent(jobId)}`, { apiKey });
+    if (apiKey) jobKeys.set(created.job_id, apiKey);
+    return created;
   },
 };
