@@ -7,24 +7,20 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..600&display=swap"
       rel="stylesheet"
     />
     <script>
       (function () {
         try {
-          var t = localStorage.getItem("codedoc_portal_theme");
-          if (t === "dark") {
-            document.documentElement.classList.add("dark");
-            document.documentElement.style.colorScheme = "dark";
-          } else {
-            document.documentElement.style.colorScheme = "light";
-          }
+          var t = localStorage.getItem("codedoc_portal_theme_v2") === "light" ? "light" : "dark";
+          document.documentElement.classList.toggle("dark", t === "dark");
+          document.documentElement.style.colorScheme = t;
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="bg-[#F4F6F9] text-slate-900 antialiased selection:bg-[#3ECF8E]/25 dark:bg-[#0B0E14] dark:text-slate-100">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -186,7 +186,7 @@ export async function fetchGithubCommitFiles(
   options: { force?: boolean; signal?: AbortSignal } = {}
 ): Promise<GithubCommitFile[]> {
   const trimmedSha = sha.trim();
-  if (!/^[0-9a-fA-F]{6,40}$/.test(trimmedSha)) return [];
+  if (!/^[0-9a-fA-F]{6,64}$/.test(trimmedSha)) return [];
   const key = `${owner}/${repo}#${trimmedSha}`.toLowerCase();
   if (!options.force && commitFilesCache.has(key)) {
     return commitFilesCache.get(key)!;

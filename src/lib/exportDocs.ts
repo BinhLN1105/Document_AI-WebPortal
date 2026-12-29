@@ -1,4 +1,4 @@
-import type { DocItem, PortalJobItem } from "../types";
+import type { DocItem, PortalJobItem } from "@/types";
 
 export function decodeDocEntities(raw: string): string {
   return raw

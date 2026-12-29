@@ -17,6 +17,8 @@ export interface PortalProfile {
 export interface ApiKeyItem {
   id: string;
   owner_user_id: string;
+  /** Only in the list of everyone's keys; null when the account no longer exists. */
+  owner_email?: string | null;
   name: string;
   key_prefix: string;
   key_type: ApiKeyType;
@@ -38,6 +40,13 @@ export interface JobProgress {
   completed_steps: number;
   total_steps: number;
   elapsed_seconds: number;
+}
+
+/** What the server pushes when a job starts, moves forward (with progress), or ends. */
+export interface JobEvent {
+  job_id: string;
+  status: JobStatus;
+  progress: JobProgress | null;
 }
 
 export type JobLogLevel = "INFO" | "WARN" | "ERROR";

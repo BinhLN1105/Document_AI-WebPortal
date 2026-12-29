@@ -1,112 +1,61 @@
 import type { Session } from "@supabase/supabase-js";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
-import { AlertCircle, CheckCircle2, Loader2, RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { Layout, type PortalTab } from "./components/Layout";
-import { ApiClientError, portalApi } from "./lib/api";
-import { useLanguage } from "./lib/i18n";
-import { supabase } from "./lib/supabase";
-import { AdminPage } from "./pages/AdminPage";
-import { ApiKeysPage } from "./pages/ApiKeysPage";
-import { AuthPage } from "./pages/AuthPage";
-import { JobsPage } from "./pages/JobsPage";
-import { LandingPage } from "./pages/LandingPage";
-import { OverviewPage } from "./pages/OverviewPage";
-import { PlaygroundPage } from "./pages/PlaygroundPage";
-import type { PortalProfile } from "./types";
+import { RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Navigate, Route, Routes, useLocation, useNavigate, useNavigationType } from "react-router";
+import { toast } from "sonner";
+import { Layout, type PortalTab } from "@/components/Layout";
+import { Button, Loading, Notice, Panel } from "@/components/portal-kit";
+import { Toaster } from "@/components/ui/sonner";
+import { ApiClientError, portalApi, forgetJobKeys } from "@/lib/api";
+import { describeError } from "@/lib/errors";
+import { useLanguage } from "@/lib/i18n";
+import { supabase } from "@/lib/supabase";
+import { AdminPage } from "@/pages/AdminPage";
+import { ApiKeysPage } from "@/pages/ApiKeysPage";
+import { AuthPage } from "@/pages/AuthPage";
+import { JobsPage } from "@/pages/JobsPage";
+import { LandingPage } from "@/pages/LandingPage";
+import { OverviewPage } from "@/pages/OverviewPage";
+import { PlaygroundPage } from "@/pages/PlaygroundPage";
+import type { PortalProfile } from "@/types";
 
-interface ToastState {
-  id: number;
-  message: string;
-  type: "success" | "error";
-}
+const TABS: PortalTab[] = ["overview", "jobs", "keys", "playground", "admin"];
 
-const VALID_TABS = new Set<PortalTab>(["overview", "keys", "jobs", "playground", "admin"]);
-
-type ParsedHashRoute =
-  | { kind: "tab"; tab: PortalTab }
-  | { kind: "auth"; mode: "signin" | "signup" }
-  | { kind: "landing" };
-
-function parseHashRoute(rawHash: string): ParsedHashRoute {
-  const cleaned = rawHash.replace(/^#\/?/, "").trim().toLowerCase();
-  if (VALID_TABS.has(cleaned as PortalTab)) {
-    return { kind: "tab", tab: cleaned as PortalTab };
-  }
-  if (cleaned === "signin" || cleaned === "login") {
-    return { kind: "auth", mode: "signin" };
-  }
-  if (cleaned === "signup" || cleaned === "register") {
-    return { kind: "auth", mode: "signup" };
-  }
-  return { kind: "landing" };
-}
-
-function setUrlHash(nextHash: string, replace = false): void {
-  if (typeof window === "undefined") return;
-  const target = nextHash ? (nextHash.startsWith("#") ? nextHash : `#${nextHash}`) : "";
-  if (window.location.hash === target) return;
-  if (replace) {
-    const base = `${window.location.pathname}${window.location.search}`;
-    window.history.replaceState(null, "", `${base}${target}`);
-  } else if (target) {
-    window.location.hash = target;
-  } else {
-    const base = `${window.location.pathname}${window.location.search}`;
-    window.history.pushState(null, "", base);
-  }
+/** Links saved before the portal had real paths, such as /#overview. */
+function legacyHashPath(hash: string): string | null {
+  const name = hash.replace(/^#\/?/, "").toLowerCase();
+  if (name === "login") return "/signin";
+  if (name === "register") return "/signup";
+  return [...TABS, "signin", "signup"].includes(name) ? `/${name}` : null;
 }
 
 export default function App() {
   const { pick } = useLanguage();
-  const initialRoute =
-    typeof window !== "undefined" ? parseHashRoute(window.location.hash) : { kind: "landing" as const };
+  const location = useLocation();
+  const navigate = useNavigate();
+  const navigationType = useNavigationType();
+  const section = location.pathname.split("/")[1]?.toLowerCase() ?? "";
+  const activeTab = TABS.find((tab) => tab === section) ?? "overview";
 
   const [session, setSession] = useState<Session | null>(null);
   const [authReady, setAuthReady] = useState(!supabase);
-  const [publicView, setPublicView] = useState<"landing" | "auth">(
-    initialRoute.kind === "auth" ? "auth" : "landing"
-  );
-  const [authInitialMode, setAuthInitialMode] = useState<"signin" | "signup">(
-    initialRoute.kind === "auth" ? initialRoute.mode : "signin"
-  );
+  // Signing out on purpose goes home; an expired session goes to sign-in.
+  const signedOutRef = useRef(false);
   const [profile, setProfile] = useState<PortalProfile | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(false);
-  const [activeTab, setActiveTab] = useState<PortalTab>(
-    initialRoute.kind === "tab" ? initialRoute.tab : "overview"
-  );
-  const [toast, setToast] = useState<ToastState | null>(null);
-
   const showToast = useCallback((message: string, type: "success" | "error" = "success") => {
-    const id = Date.now();
-    setToast({ id, message, type });
-    setTimeout(() => {
-      setToast((prev) => (prev?.id === id ? null : prev));
-    }, 4500);
+    toast[type](message);
   }, []);
 
-  // Keep state synced with browser Back/Forward & direct hash edits
+  // A new page starts at the top. On public pages Back and Forward keep the browser's position;
+  // signed in, the page scrolls inside <main>, whose position the browser does not remember.
   useEffect(() => {
-    function handleHashChange() {
-      const parsed = parseHashRoute(window.location.hash);
-      if (parsed.kind === "tab") {
-        setActiveTab(parsed.tab);
-      } else if (parsed.kind === "auth") {
-        setAuthInitialMode(parsed.mode);
-        setPublicView("auth");
-      } else {
-        setPublicView("landing");
-      }
-    }
-    window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
-  }, []);
-
-  const navigateToTab = useCallback((tab: PortalTab) => {
-    setActiveTab(tab);
-    setUrlHash(tab, false);
-  }, []);
+    if (navigationType === "PUSH") window.scrollTo({ top: 0 });
+    document.getElementById("main")?.scrollTo({ top: 0 });
+    // Only a change of section counts as a new page, not opening a job.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -121,6 +70,7 @@ export default function App() {
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
       if (!nextSession) {
+        forgetJobKeys();
         setProfile(null);
         setProfileError(null);
       }
@@ -145,12 +95,10 @@ export default function App() {
           return;
         }
         setProfileError(
-          err instanceof Error
-            ? err.message
-            : pick(
+          describeError(err, pick, pick(
                 "Could not connect to Backend API (/api/v1/portal/me).",
                 "Không thể kết nối tới Backend API (/api/v1/portal/me)."
-              )
+              ))
         );
       } finally {
         setLoadingProfile(false);
@@ -161,207 +109,148 @@ export default function App() {
 
   useEffect(() => {
     if (session?.access_token) {
+      signedOutRef.current = false;
       void loadProfile(session.access_token);
     }
   }, [session?.access_token, loadProfile]);
 
-  // Normalize console hash once authenticated & profile is loaded
-  useEffect(() => {
-    if (!session || !profile) return;
-    const parsed = parseHashRoute(window.location.hash);
-    if (parsed.kind === "tab") {
-      if (parsed.tab === "admin" && profile.role !== "admin") {
-        setActiveTab("overview");
-        setUrlHash("overview", true);
-      } else {
-        setActiveTab(parsed.tab);
-      }
-    } else {
-      setActiveTab("overview");
-      setUrlHash("overview", true);
-    }
-  }, [session, profile]);
-
   async function handleSignOut() {
     if (!supabase) return;
+    signedOutRef.current = true;
     await supabase.auth.signOut();
     setProfile(null);
-    setActiveTab("overview");
-    setPublicView("landing");
-    setUrlHash("", true);
   }
 
-  function openAuth(mode: "signin" | "signup") {
-    setAuthInitialMode(mode);
-    setPublicView("auth");
-    setUrlHash(mode, false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  const legacyPath = location.pathname === "/" ? legacyHashPath(location.hash) : null;
+  if (legacyPath) return <Navigate to={legacyPath} replace />;
+
+  if (!authReady || (session && loadingProfile && !profile)) {
+    return (
+      <Loading className="min-h-dvh">
+        {pick("Loading your account...", "Đang tải tài khoản...")}
+      </Loading>
+    );
   }
 
-  return (
-    <MotionConfig reducedMotion="user">
-      {!authReady ? (
-        <div className="flex min-h-screen items-center justify-center bg-[#0F1117] text-sm text-slate-300">
-          <Loader2 className="mr-2 h-5 w-5 animate-spin text-[#3ECF8E]" />
-          {pick("Initializing session...", "Đang khởi tạo phiên đăng nhập...")}
-        </div>
-      ) : !session ? (
-        <AnimatePresence mode="wait">
-          {publicView === "landing" ? (
-            <motion.div
-              key="landing"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0, y: -10 }}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <LandingPage onOpenAuth={openAuth} />
-            </motion.div>
-          ) : (
-            <motion.div
-              key={`auth-${authInitialMode}`}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            >
-              <AuthPage
-                initialMode={authInitialMode}
-                onModeChange={(next) => {
-                  setAuthInitialMode(next);
-                  setUrlHash(next, true);
-                }}
-                onBackToLanding={() => {
-                  setPublicView("landing");
-                  setUrlHash("", false);
-                  window.scrollTo({ top: 0, behavior: "smooth" });
-                }}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      ) : loadingProfile && !profile ? (
-        <div className="flex min-h-screen items-center justify-center bg-[#F4F6F9] text-sm text-slate-600 dark:bg-[#0B0E14] dark:text-slate-300">
-          <Loader2 className="mr-2 h-5 w-5 animate-spin text-emerald-600 dark:text-[#3ECF8E]" />
-          {pick(
-            "Loading account from Backend Portal API...",
-            "Đang tải thông tin tài khoản từ Backend Portal API..."
-          )}
-        </div>
-      ) : profileError || !profile ? (
-        <div className="flex min-h-screen items-center justify-center bg-[#F4F6F9] px-4 dark:bg-[#0B0E14]">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm dark:border-white/[0.1] dark:bg-[#161B26]">
-            <AlertCircle className="mx-auto mb-3 h-10 w-10 text-rose-500" />
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              {pick("Unable to reach Backend Portal", "Không thể kết nối Backend Portal")}
-            </h2>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+  if (!session) {
+    const auth = (mode: "signin" | "signup") => (
+      <AuthPage
+        initialMode={mode}
+        onModeChange={(next) => navigate(`/${next}`, { replace: true, state: location.state })}
+        onBackToLanding={() => navigate("/")}
+      />
+    );
+    return (
+      <Routes>
+        <Route index element={<LandingPage onOpenAuth={(mode) => navigate(`/${mode}`)} />} />
+        <Route path="signin" element={auth("signin")} />
+        <Route path="signup" element={auth("signup")} />
+        <Route path="login" element={<Navigate to="/signin" replace />} />
+        <Route path="register" element={<Navigate to="/signup" replace />} />
+        {TABS.map((tab) => (
+          <Route
+            key={tab}
+            path={`${tab}/*`}
+            element={
+              signedOutRef.current ? (
+                <Navigate to="/" replace />
+              ) : (
+                <Navigate to="/signin" replace state={{ from: location.pathname }} />
+              )
+            }
+          />
+        ))}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    );
+  }
+
+  if (!profile) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center px-4">
+        <Panel className="w-full max-w-md p-6">
+          <h1 className="text-xl font-semibold tracking-tight">
+            {pick("Could not load your account", "Không tải được tài khoản")}
+          </h1>
+          <div className="mt-4">
+            <Notice tone="bad">
               {profileError ??
                 pick(
-                  "Verify that the backend server is running and supabase/portal_schema.sql has been applied.",
-                  "Kiểm tra lại Backend đã chạy và đã áp dụng supabase/portal_schema.sql chưa."
+                  "Check that the backend is running and the database has been set up.",
+                  "Hãy kiểm tra backend đang chạy và cơ sở dữ liệu đã được khởi tạo."
                 )}
-            </p>
-            <div className="mt-5 flex justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => void loadProfile(session.access_token)}
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {pick("Retry", "Thử lại")}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="cursor-pointer rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 dark:border-white/[0.12] dark:text-slate-200 dark:hover:bg-white/[0.06]"
-              >
-                {pick("Sign out", "Đăng xuất")}
-              </button>
-            </div>
+            </Notice>
           </div>
-        </div>
-      ) : (
-        <>
-          <Layout
-            profile={profile}
-            activeTab={activeTab}
-            onSelectTab={navigateToTab}
-            onSignOut={() => void handleSignOut()}
-          >
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activeTab}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              >
-                {activeTab === "overview" && (
-                  <OverviewPage
-                    token={session.access_token}
-                    profile={profile}
-                    onNavigateToJobs={() => navigateToTab("jobs")}
-                    onNavigateToKeys={() => navigateToTab("keys")}
-                  />
-                )}
-                {activeTab === "keys" && (
-                  <ApiKeysPage
-                    token={session.access_token}
-                    profile={profile}
-                    onNotify={showToast}
-                  />
-                )}
-                {activeTab === "jobs" && (
-                  <JobsPage
-                    token={session.access_token}
-                    profile={profile}
-                    onNotify={showToast}
-                  />
-                )}
-                {activeTab === "playground" && (
-                  <PlaygroundPage token={session.access_token} onNotify={showToast} />
-                )}
-                {activeTab === "admin" && profile.role === "admin" && (
-                  <AdminPage
-                    token={session.access_token}
-                    profile={profile}
-                    onNotify={showToast}
-                  />
-                )}
-              </motion.div>
-            </AnimatePresence>
-          </Layout>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <Button
+              variant="primary"
+              icon={RefreshCw}
+              onClick={() => void loadProfile(session.access_token)}
+            >
+              {pick("Try again", "Thử lại")}
+            </Button>
+            <Button onClick={() => void handleSignOut()}>{pick("Sign out", "Đăng xuất")}</Button>
+          </div>
+        </Panel>
+      </main>
+    );
+  }
 
-          <AnimatePresence>
-            {toast && (
-              <motion.div
-                key={toast.id}
-                initial={{ opacity: 0, y: 16, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 12, scale: 0.96 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-                className="fixed bottom-5 right-5 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm shadow-lg dark:border-white/[0.12] dark:bg-[#161B26]"
-              >
-                {toast.type === "error" ? (
-                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500 dark:text-[#3ECF8E]" />
-                )}
-                <span className="text-slate-800 dark:text-slate-100">{toast.message}</span>
-                <button
-                  type="button"
-                  onClick={() => setToast(null)}
-                  aria-label={pick("Dismiss notification", "Đóng thông báo")}
-                  className="ml-1 cursor-pointer rounded p-0.5 text-slate-400 transition-colors hover:text-slate-600 dark:hover:text-slate-200"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </>
-      )}
-    </MotionConfig>
+  const token = session.access_token;
+  const openJob = (jobId: string) => navigate(`/jobs/${encodeURIComponent(jobId)}`);
+  // Set when a signed-out visitor opened a console link and had to sign in first.
+  const from: unknown = location.state?.from;
+  const home = typeof from === "string" && from.startsWith("/") ? from : "/overview";
+
+  return (
+    <>
+      <Layout token={token} profile={profile} activeTab={activeTab} onSignOut={() => void handleSignOut()}>
+        {/* The explicit location keeps the leaving page on its own route while it fades out. */}
+        <Routes location={location}>
+          <Route
+            path="overview"
+            element={
+              <OverviewPage
+                token={token}
+                profile={profile}
+                onOpenJob={openJob}
+                onNavigateToJobs={() => navigate("/jobs")}
+                onNavigateToKeys={() => navigate("/keys")}
+                onNavigateToPlayground={() => navigate("/playground")}
+              />
+            }
+          />
+          <Route
+            path="jobs/:jobId?"
+            element={<JobsPage token={token} profile={profile} onNotify={showToast} />}
+          />
+          <Route
+            path="keys"
+            element={<ApiKeysPage token={token} profile={profile} onNotify={showToast} />}
+          />
+          <Route
+            path="playground"
+            element={
+              <PlaygroundPage
+                token={token}
+                userId={profile.user_id}
+                canRun={profile.role !== "viewer"}
+                onNotify={showToast}
+                onOpenJob={openJob}
+              />
+            }
+          />
+          {profile.role === "admin" && (
+            <Route
+              path="admin"
+              element={<AdminPage token={token} profile={profile} onNotify={showToast} />}
+            />
+          )}
+          <Route path="*" element={<Navigate to={home} replace />} />
+        </Routes>
+      </Layout>
+
+      <Toaster />
+    </>
   );
 }
